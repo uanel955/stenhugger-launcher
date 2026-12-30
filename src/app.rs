@@ -130,7 +130,11 @@ impl App {
         }, move |a, r| {
             if !a.is(&me) { return; }
             match r {
-                Ok((o, mods, snaps)) => { a.facts = Some(o); if mods.is_some() { a.mods = mods; } if snaps.is_some() { a.snaps = snaps; } }
+                Ok((o, mods, snaps)) => {
+                    a.facts = Some(o);
+                    if mods.is_some() { a.mods = mods; }
+                    if snaps.is_some() { a.snaps = snaps; }
+                }
                 Err(e) => a.eng.set_error(&me, Some(e)),
             }
         });
@@ -316,7 +320,7 @@ impl App {
                 let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
                 let w = line(ui, Rect::from_min_max(rect.min, rect.max - vec2(120.0, 4.0)), &i.name, bold_font(20.0), INK);
                 line(ui, Rect::from_min_max(rect.min + vec2(w, 0.0), rect.max - vec2(0.0, 4.0)), "@stenhugger", bold_font(20.0), PATINA);
-                ui.painter().extend(Shape::dashed_line(&[rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, DIM), 4.0, 3.0));
+                ui.painter().extend(Shape::dashed_line(&[rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, DIM), 4.0, 3.0));
                 ui.add_space(7.0);
                 let f = self.facts.as_ref();
                 let more = |o: &Overview| if o.off > 0 { format!("{} ({} slået fra)", o.mods, o.off) } else { o.mods.to_string() };
@@ -430,7 +434,7 @@ impl App {
                 let free = rect.width() - 34.0 - 90.0;
                 let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0, rect.height()));
                 let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
-                if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0, DIM)); }
+                if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
                 line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Fjern", Look::Danger, idle).clicked() { let f = m.file.clone(); self.act(move |e, id| e.remove_mod(id, &f).map(|_| String::new())); });
             });
@@ -450,7 +454,7 @@ impl App {
             ui.horizontal(|ui| for p in part {
                 let on = chosen.as_deref() == Some(p.id);
                 let (rect, r) = hit(ui, vec2(width, 80.0), p.name, Some(on));
-                ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() { HOVER } else { LIFT }, Stroke::new(1.0, if on { COPPER } else { LINE }), StrokeKind::Inside);
+                ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() { HOVER } else { LIFT }, Stroke::new(1.0_f32, if on { COPPER } else { LINE }), StrokeKind::Inside);
                 let at = Rect::from_min_size(rect.min + vec2(12.0, 8.0), vec2(width - 24.0, 18.0));
                 let w = line(ui, at, if on { "(*) " } else { "( ) " }, bold_font(SIZE), if on { COPPER } else { DIM });
                 line(ui, Rect::from_min_max(at.min + vec2(w, 0.0), at.max), p.name, bold_font(SIZE), INK);
@@ -609,7 +613,7 @@ impl App {
         let making = self.welcome.making;
         let ready = matches!(self.welcome.offers, Some(Ok(_)));
         TopBottomPanel::bottom("velkomst-bund").frame(Frame::new().fill(PANEL).inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 14 })).show_separator_line(false).show_inside(ui, |ui| {
-            ui.painter().hline(ui.max_rect().expand2(vec2(24.0, 0.0)).x_range(), ui.max_rect().top() - 12.0, Stroke::new(1.0, LINE));
+            ui.painter().hline(ui.max_rect().expand2(vec2(24.0, 0.0)).x_range(), ui.max_rect().top() - 12.0, Stroke::new(1.0_f32, LINE));
             let mut mods: Vec<String> = vec![];
             for o in self.chosen() { for m in &o.mods { if !mods.contains(m) { mods.push(m.clone()); } } }
             let text = if making {
@@ -684,7 +688,7 @@ impl App {
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
             Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into() },
         };
-        let modal = Modal::new(Id::new("dialog")).backdrop_color(Color32::from_rgba_unmultiplied(12, 14, 17, 178)).frame(Frame::new().fill(PAPER).stroke(Stroke::new(1.0, LINE))).show(ctx, |ui| {
+        let modal = Modal::new(Id::new("dialog")).backdrop_color(Color32::from_rgba_unmultiplied(12, 14, 17, 178)).frame(Frame::new().fill(PAPER).stroke(Stroke::new(1.0_f32, LINE))).show(ctx, |ui| {
             ui.set_width(478.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             Frame::new().fill(PANEL).inner_margin(Margin::symmetric(18, 8)).show(ui, |ui| { ui.set_width(442.0); ui.add(Label::new(bold(title).color(INK)).truncate()); });
@@ -797,8 +801,8 @@ fn row(ui: &mut Ui, height: f32, f: impl FnOnce(&mut Ui, Rect)) {
 
 fn draw_check(ui: &Ui, b: Rect, on: bool, enabled: bool) {
     let p = ui.painter();
-    p.rect(b, 0.0, if on && enabled { COPPER } else { PANEL }, Stroke::new(1.0, if on && enabled { COPPER } else if enabled { DIM } else { LINE }), StrokeKind::Inside);
-    if on { p.line(vec![b.min + vec2(3.5, 8.0), b.min + vec2(6.5, 11.5), b.min + vec2(12.5, 4.5)], Stroke::new(2.0, if enabled { ON_COPPER } else { DIM })); }
+    p.rect(b, 0.0, if on && enabled { COPPER } else { PANEL }, Stroke::new(1.0_f32, if on && enabled { COPPER } else if enabled { DIM } else { LINE }), StrokeKind::Inside);
+    if on { p.line(vec![b.min + vec2(3.5, 8.0), b.min + vec2(6.5, 11.5), b.min + vec2(12.5, 4.5)], Stroke::new(2.0_f32, if enabled { ON_COPPER } else { DIM })); }
 }
 
 /// Et afkrydsningsfelt uden tekst. Sand, når det lige er ændret.

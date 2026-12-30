@@ -97,12 +97,12 @@ pub enum Kind { Loader, Mod, Memory, Java, Options }
 pub struct Change {
     pub id: String, pub kind: Kind, pub experimental: bool, pub title: String, pub excludes: Option<&'static str>,
     pub from: String, pub to: String, pub why: String, pub details: Vec<String>,
-    version: Value, enable_file: Option<String>, memory: u64, options: Vec<(String, String)>,
+    version: Value, memory: u64, options: Vec<(String, String)>,
 }
 
 impl Change {
     fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
-        Change { id: id.into(), kind, experimental: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, enable_file: None, memory: 0, options: vec![] }
+        Change { id: id.into(), kind, experimental: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![] }
     }
 }
 
@@ -150,7 +150,7 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
         let unstable = if kind != "release" { format!("Kun udgivet som {kind} til {}.", t.mc) } else { String::new() };
         let why = [m.why, &unstable, &needs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", v["version_number"].as_str().unwrap_or("?")) };
-        out.changes.push(Change { experimental: experimental || kind != "release", excludes: m.excludes, enable_file: have.map(|h| h.file.clone()), ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
+        out.changes.push(Change { experimental: experimental || kind != "release", excludes: m.excludes, ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
         out.changes.last_mut().unwrap().version = v;
     }
 

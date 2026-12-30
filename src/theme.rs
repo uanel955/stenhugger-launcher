@@ -53,22 +53,22 @@ pub fn apply(ctx: &Context) {
         v.window_fill = PAPER;
         v.extreme_bg_color = PANEL;
         v.faint_bg_color = PANEL;
-        v.window_stroke = Stroke::new(1.0, LINE);
+        v.window_stroke = Stroke::new(1.0_f32, LINE);
         v.window_corner_radius = CornerRadius::ZERO;
         v.menu_corner_radius = CornerRadius::ZERO;
         v.popup_shadow = Shadow { offset: [4, 4], blur: 0, spread: 0, color: Color32::from_black_alpha(100) };
         v.window_shadow = Shadow { offset: [6, 6], blur: 0, spread: 0, color: Color32::from_black_alpha(110) };
         v.hyperlink_color = PATINA;
         v.selection.bg_fill = Color32::from_rgb(0x6b, 0x42, 0x2b);
-        v.selection.stroke = Stroke::new(1.0, INK);
-        v.text_cursor.stroke = Stroke::new(2.0, COPPER);
+        v.selection.stroke = Stroke::new(1.0_f32, INK);
+        v.text_cursor.stroke = Stroke::new(2.0_f32, COPPER);
         v.override_text_color = None;
         let w = &mut v.widgets;
         for (state, fill, line) in [(&mut w.noninteractive, PAPER, LINE), (&mut w.inactive, LIFT, LINE), (&mut w.hovered, HOVER, PATINA), (&mut w.active, HOVER, COPPER), (&mut w.open, HOVER, LINE)] {
             state.bg_fill = fill;
             state.weak_bg_fill = fill;
-            state.bg_stroke = Stroke::new(1.0, line);
-            state.fg_stroke = Stroke::new(1.5, INK);
+            state.bg_stroke = Stroke::new(1.0_f32, line);
+            state.fg_stroke = Stroke::new(1.5_f32, INK);
             state.corner_radius = CornerRadius::ZERO;
             state.expansion = 0.0;
         }
@@ -100,7 +100,7 @@ pub fn sized_button(ui: &mut Ui, text: &str, look: Look, enabled: bool, size: f3
 }
 
 /// Tydelig ramme om det, tastaturet står på.
-pub fn focus_ring(ui: &Ui, r: &Response) { if r.has_focus() { ui.painter().rect_stroke(r.rect.expand(2.0), 0.0, Stroke::new(2.0, PATINA), StrokeKind::Outside); } }
+pub fn focus_ring(ui: &Ui, r: &Response) { if r.has_focus() { ui.painter().rect_stroke(r.rect.expand(2.0), 0.0, Stroke::new(2.0_f32, PATINA), StrokeKind::Outside); } }
 
 pub fn link(ui: &mut Ui, text: &str) -> Response { ui.add(Label::new(RichText::new(text).color(PATINA).underline()).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand) }
 
@@ -111,7 +111,7 @@ pub fn heading(ui: &mut Ui, text: &str, color: Color32) {
 
 pub fn hint(ui: &mut Ui, text: &str) { if !text.is_empty() { ui.add(Label::new(dim(text)).wrap()); } }
 
-pub fn hline(ui: &Ui, rect: Rect) { ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE)); }
+pub fn hline(ui: &Ui, rect: Rect) { ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, LINE)); }
 
 /// Tekst på én linje, der bliver afkortet med "…". Returnerer bredden.
 pub fn line(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) -> f32 {

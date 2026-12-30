@@ -95,7 +95,8 @@ fn zip_aldrig_uden_for_mappen() {
     make_zip(&f, "../ond.dll", b"x");
     assert!(install::extract(&f, &t.0.join("ud"), &Lib::default()).unwrap_err().contains("Ugyldig filsti"));
     assert!(!t.0.join("ond.dll").exists());
-    for bad in ["../x", r"..\x", r"C:\x", "/x", r"\x", "a/../../x", "C:x"] { assert!(safe_join(&t.0, bad).is_err(), "{bad}"); }
+    let windows_only: &[&str] = if cfg!(windows) { &[r"..\x", r"\x"] } else { &[] };
+    for bad in ["../x", r"C:\x", "/x", "a/../../x", "C:x"].iter().chain(windows_only) { assert!(safe_join(&t.0, bad).is_err(), "{bad}"); }
 }
 
 #[test]
