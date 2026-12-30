@@ -1,5 +1,5 @@
 //! Farver, skrifter og de få byggeklodser, hele brugerfladen er lavet af.
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use std::sync::Arc;
 
 pub const PAPER: Color32 = Color32::from_rgb(0x20, 0x24, 0x2b);

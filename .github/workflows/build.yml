@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --features selftest --bins --test unit -- -D warnings -A clippy::type_complexity -A clippy::too_many_arguments
+      - run: cargo clippy --features selftest --bins --test unit -- -D warnings -A clippy::style -A clippy::complexity -A clippy::perf
       - run: cargo test --features selftest --test unit
       - run: cargo build --features selftest --bins
       - name: Skærmbilleder

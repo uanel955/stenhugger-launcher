@@ -1,6 +1,6 @@
 //! Brugerfladen. Alt langsomt kører i `job`, og svaret kommer tilbage som en funktion, der udføres før næste tegning.
 use crate::theme::*;
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -485,7 +485,7 @@ impl App {
                         if choice(ui, &mut on, &c.title, &to, &why, true) {
                             if on {
                                 picked.insert(c.id.clone());
-                                for o in &plan.changes { if c.excludes == Some(&o.id) || o.excludes == Some(&c.id) { picked.remove(&o.id); } }
+                                for o in &plan.changes { if c.excludes == Some(o.id.as_str()) || o.excludes == Some(c.id.as_str()) { picked.remove(&o.id); } }
                             } else { picked.remove(&c.id); }
                         }
                     }
@@ -610,13 +610,13 @@ impl App {
         let ready = matches!(self.welcome.offers, Some(Ok(_)));
         TopBottomPanel::bottom("velkomst-bund").frame(Frame::new().fill(PANEL).inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 14 })).show_separator_line(false).show_inside(ui, |ui| {
             ui.painter().hline(ui.max_rect().expand2(vec2(24.0, 0.0)).x_range(), ui.max_rect().top() - 12.0, Stroke::new(1.0, LINE));
-            let mut mods: Vec<&String> = vec![];
-            for m in self.chosen().iter().flat_map(|o| &o.mods) { if !mods.contains(&m) { mods.push(m); } }
+            let mut mods: Vec<String> = vec![];
+            for o in self.chosen() { for m in &o.mods { if !mods.contains(m) { mods.push(m.clone()); } } }
             let text = if making {
                 let (d, t) = *self.welcome.progress.lock().unwrap();
                 if t > 0 { format!("Henter mods {} {} af {}", meter(d as f64 / t as f64, 28), mb(d), mb(t)) } else { "Finder mods...".into() }
             } else if !ready { String::new() } else if mods.is_empty() { "Ingen mods valgt. Instansen bliver almindelig Minecraft.".into() }
-            else { format!("Henter Fabric og {} mods fra Modrinth: {}.", mods.len(), mods.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) };
+            else { format!("Henter Fabric og {} mods fra Modrinth: {}.", mods.len(), mods.join(", ")) };
             ui.allocate_ui(vec2(ui.available_width(), 50.0), |ui| { ui.set_min_height(50.0); ui.add(Label::new(dim(text).size(13.0)).wrap()); });
             if !self.welcome.error.is_empty() { ui.add(Label::new(RichText::new(&self.welcome.error).color(RED)).wrap()); }
             ui.horizontal(|ui| {
