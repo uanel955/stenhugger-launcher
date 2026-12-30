@@ -30,7 +30,9 @@ pub fn apply(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts");
     let mut stack = fonts.families[&FontFamily::Monospace].clone();
-    let mut add = |name: &str, file: &str| std::fs::read(dir.join(file)).map(|b| { fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(b))); }).is_ok();
+    // Consolas har al sin ekstra linjeafstand forneden. Ryk bogstaverne ned, så de står midt på linjen.
+    let tweak = FontTweak { y_offset_factor: 0.16, ..Default::default() };
+    let mut add = |name: &str, file: &str| std::fs::read(dir.join(file)).map(|b| { fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(b).tweak(tweak))); }).is_ok();
     let (regular, heavy) = (add("consolas", "consola.ttf"), add("consolas-fed", "consolab.ttf"));
     let mut strong = stack.clone();
     if regular { stack.insert(0, "consolas".into()); strong.insert(0, "consolas".into()); }
@@ -93,7 +95,12 @@ pub fn sized_button(ui: &mut Ui, text: &str, look: Look, enabled: bool, size: f3
             Look::Danger if enabled => { rich = rich.color(RED); w.hovered.weak_bg_fill = Color32::from_rgb(0x46, 0x26, 0x1f); }
             _ => {}
         }
-        let r = ui.add_enabled(enabled, Button::new(rich).min_size(min));
+        let b = Button::new(rich).min_size(min);
+        // En knap med fast størrelse får teksten i midten, uanset hvad den står i.
+        let r = if min == Vec2::ZERO { ui.add_enabled(enabled, b) } else {
+            let size = vec2(min.x, min.y.max(ui.spacing().interact_size.y));
+            ui.allocate_ui_with_layout(size, Layout::centered_and_justified(Direction::TopDown), |ui| ui.add_enabled(enabled, b)).inner
+        };
         focus_ring(ui, &r);
         r.on_hover_cursor(CursorIcon::PointingHand)
     }).inner
