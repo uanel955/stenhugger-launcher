@@ -1,0 +1,251 @@
+//! De samme prøver som i den gamle udgave, oversat til Rust.
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use stenhugger::backup::{Backups, Make, Settings};
+use stenhugger::files::*;
+use stenhugger::version::*;
+use stenhugger::{content, engine, features, install, launch, optimize, system};
+
+struct Tmp(PathBuf);
+impl Tmp { fn new() -> Self { let p = std::env::temp_dir().join(format!("sh-{}", new_id())); fs::create_dir_all(&p).unwrap(); Tmp(p) } }
+impl Drop for Tmp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+fn put(dir: &Path, rel: &str, text: &str) { let f = dir.join(rel); fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, text).unwrap(); }
+fn get(dir: &Path, rel: &str) -> Option<String> { fs::read_to_string(dir.join(rel)).ok() }
+fn win() -> Host { Host { name: "windows", arch: "x64", version: "10.0.26300".into() } }
+fn quiet(_: u64, _: u64) {}
+
+#[test]
+fn regler() {
+    let ok = |r: Value, f: &[&str]| allowed(&r, f, &win());
+    assert!(ok(Value::Null, &[]));
+    assert!(ok(json!([{ "action": "allow" }, { "action": "disallow", "os": { "name": "osx" } }]), &[]));
+    assert!(!ok(json!([{ "action": "allow", "os": { "name": "osx" } }]), &[]));
+    assert!(!ok(json!([{ "action": "allow", "features": { "is_demo_user": true } }]), &[]));
+    assert!(ok(json!([{ "action": "allow", "features": { "is_demo_user": true } }]), &["is_demo_user"]));
+    assert!(ok(json!([{ "action": "allow", "os": { "versionRange": { "min": "10.0.17134" } } }]), &[]));
+    assert!(!ok(json!([{ "action": "allow", "os": { "versionRange": { "max": "10.0.17134" } } }]), &[]));
+}
+
+#[test]
+fn maven_stier() {
+    assert_eq!(maven_path("net.fabricmc:fabric-loader:0.20.1"), "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar");
+    assert_eq!(maven_path("a.b:c:1:natives-windows@zip"), "a/b/c/1/c-1-natives-windows.zip");
+}
+
+#[test]
+fn fabric_erstatter_vanillas_udgave() {
+    let m = merge_versions(
+        &json!({ "mainClass": "P", "libraries": [{ "name": "org.ow2.asm:asm:9.6" }, { "name": "x:y:1" }], "arguments": { "game": ["a"], "jvm": ["b"] } }),
+        &json!({ "mainClass": "C", "libraries": [{ "name": "org.ow2.asm:asm:9.9" }], "arguments": { "game": [], "jvm": ["c"] } }),
+    );
+    assert_eq!(m["libraries"], json!([{ "name": "org.ow2.asm:asm:9.9" }, { "name": "x:y:1" }]));
+    assert_eq!(m["mainClass"], "C");
+    assert_eq!(m["arguments"]["jvm"], json!(["b", "c"]));
+}
+
+#[test]
+fn argumenter_i_gammelt_format() {
+    let vars = [("auth_player_name", "Alex".to_string()), ("game_directory", r"C:\mine spil".into()), ("natives_directory", "n".into()), ("classpath", "cp".into())];
+    let v = json!({ "mainClass": "Main", "minecraftArguments": "--username ${auth_player_name} --gameDir ${game_directory}" });
+    let o = ArgOptions { vars: &vars, memory_mb: 2048, extra_jvm: r#"-Da="b c" -XX:+UseG1GC"#, log_arg: None, quick_play: false };
+    assert_eq!(build_args(&v, &o, &win()), ["-Da=b c", "-XX:+UseG1GC", "-Xmx2048M", "-Djava.library.path=n", "-cp", "cp", "Main", "--username", "Alex", "--gameDir", r"C:\mine spil"]);
+}
+
+#[test]
+fn aldrig_demo_og_aldrig_uden_konto() {
+    let v = json!({ "mainClass": "M", "arguments": { "jvm": [], "game": ["a", { "rules": [{ "action": "allow", "features": { "is_demo_user": true } }], "value": "--demo" }] } });
+    assert_eq!(build_args(&v, &ArgOptions { vars: &[], memory_mb: 1024, extra_jvm: "", log_arg: None, quick_play: false }, &win()), ["-Xmx1024M", "M", "a"]);
+    let t = Tmp::new();
+    let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
+    let i = e.create_instance(&engine::Input { name: " Test ".into(), mc: "1.21.11".into(), ..Default::default() }).unwrap();
+    assert_eq!(i.name, "Test");
+    assert_eq!(e.play(&i.id, false, None).unwrap_err(), engine::LOGIN_FIRST);
+    let prep = install::Prep { version: v, java: "findes-ikke".into(), natives: "n".into(), game_assets: "a".into(), assets: "a".into(), libraries: "l".into(), log_arg: None, classpath: vec![] };
+    let tom = stenhugger::auth::Account { name: "X".into(), uuid: "1".into(), ..Default::default() };
+    for account in [None, Some(&tom)] {
+        assert_eq!(launch::arguments(&prep, &launch::LaunchOptions { game_dir: &t.0, account, memory_mb: 1024, extra_jvm: "", world: None }).unwrap_err(), engine::LOGIN_FIRST);
+    }
+}
+
+#[test]
+fn log4j_over_flere_linjer() {
+    let s = "hej\n<log4j:Event logger=\"x\" timestamp=\"1\" level=\"WARN\" thread=\"t\">\n  <log4j:Message><![CDATA[Linje 1\nLinje 2]]></log4j:Message>\n</log4j:Event>\nslut";
+    let mut p = launch::LogParser::default();
+    let out: Vec<_> = s.lines().filter_map(|l| p.line(l)).collect();
+    assert_eq!(out.iter().map(|l| l.level).collect::<Vec<_>>(), [launch::Level::Info, launch::Level::Warn, launch::Level::Info]);
+    assert!(out[1].text.ends_with("Linje 1\nLinje 2"), "{}", out[1].text);
+}
+
+fn make_zip(file: &Path, name: &str, data: &[u8]) {
+    let mut z = zip::ZipWriter::new(fs::File::create(file).unwrap());
+    z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    z.write_all(data).unwrap();
+    z.finish().unwrap();
+}
+
+#[test]
+fn zip_aldrig_uden_for_mappen() {
+    let t = Tmp::new();
+    let f = t.0.join("a.zip");
+    make_zip(&f, "sub/a.dll", b"indhold");
+    install::extract(&f, &t.0.join("ud"), &Lib::default()).unwrap();
+    assert_eq!(get(&t.0, "ud/sub/a.dll").unwrap(), "indhold");
+    make_zip(&f, "../ond.dll", b"x");
+    assert!(install::extract(&f, &t.0.join("ud"), &Lib::default()).unwrap_err().contains("Ugyldig filsti"));
+    assert!(!t.0.join("ond.dll").exists());
+    for bad in ["../x", r"..\x", r"C:\x", "/x", r"\x", "a/../../x", "C:x"] { assert!(safe_join(&t.0, bad).is_err(), "{bad}"); }
+}
+
+#[test]
+fn nbt() {
+    let s = |x: &str| { let mut b = (x.len() as u16).to_be_bytes().to_vec(); b.extend(x.as_bytes()); b };
+    let mut n = vec![10]; n.extend(s("")); n.push(10); n.extend(s("Data"));
+    n.push(11); n.extend(s("ints")); n.extend([0, 0, 0, 1, 9, 9, 9, 9]);
+    n.push(8); n.extend(s("LevelName")); n.extend(s("Min ø"));
+    n.push(4); n.extend(s("LastPlayed")); n.extend(1760000000000i64.to_be_bytes()); n.extend([0, 0]);
+    let mut gz = flate2::write::GzEncoder::new(vec![], Default::default());
+    gz.write_all(&n).unwrap();
+    let v = content::parse_nbt(&gz.finish().unwrap()).unwrap();
+    assert_eq!(v["Data"]["LevelName"], "Min ø");
+    assert_eq!(v["Data"]["LastPlayed"], 1760000000000i64);
+    for cut in 0..n.len() { content::parse_nbt(&n[..cut]); } // en halv fil må ikke vælte noget
+}
+
+#[test]
+fn options_kun_kendte_linjer() {
+    let c = [("maxFps".to_string(), "260".to_string()), ("findesIkke".into(), "1".into())];
+    assert_eq!(content::edit_options("version:1\r\nmaxFps:120\r\nx:a:b\r\n", &c), "version:1\r\nmaxFps:260\r\nx:a:b\r\n");
+}
+
+#[test]
+fn hukommelse() {
+    let r = optimize::recommend_memory;
+    assert_eq!([r("balanced", 16309, 5), r("balanced", 16309, 60), r("massive", 16309, 5), r("fps", 4096, 0)], [4096, 6144, 7680, 2048]);
+    assert_eq!([optimize::gb(4096), optimize::gb(7680)], ["4 GB", "7,5 GB"]);
+}
+
+fn s(mc: &str) -> Settings { Settings { mc: Some(mc.into()), ..Default::default() } }
+fn make<'a>(reason: &'a str, auto: bool, settings: &'a Settings, keep: &'a [String]) -> Make<'a> { Make { reason, auto, settings, keep } }
+
+#[test]
+fn gendan_uden_at_roere_verdener_og_fortryd_igen() {
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    put(&g, "mods/a.jar", "A1"); put(&g, "config/a.cfg", "c1"); put(&g, "saves/V/level.dat", "v1"); put(&g, "saves/V/data/DistantHorizons.sqlite", "stor");
+    let one = b.create("i", &g, make("før", true, &s("1"), &[]), &quiet).unwrap();
+    put(&g, "mods/a.jar", "A2!"); put(&g, "mods/ny.jar", "N"); put(&g, "saves/V/level.dat", "v2!"); fs::remove_file(g.join("config/a.cfg")).unwrap();
+    assert_eq!(b.restore("i", &g, &one, false, &s("2"), &[], &quiet).unwrap(), s("1"));
+    let v = |r: &str| get(&g, r);
+    assert_eq!((v("mods/a.jar").as_deref(), v("mods/ny.jar"), v("config/a.cfg").as_deref(), v("saves/V/level.dat").as_deref()), (Some("A1"), None, Some("c1"), Some("v2!")));
+    b.restore("i", &g, &one, true, &s("1"), &[], &quiet).unwrap();
+    assert_eq!((v("saves/V/level.dat").as_deref(), v("saves/V/data/DistantHorizons.sqlite").as_deref()), (Some("v1"), Some("stor")));
+    let before = b.list("i").unwrap().into_iter().filter(|x| x.reason == "Før gendannelse").next_back().unwrap();
+    assert_eq!(b.restore("i", &g, &before.id, true, &s("1"), &[], &quiet).unwrap(), s("2"));
+    assert_eq!((v("mods/ny.jar").as_deref(), v("saves/V/level.dat").as_deref()), (Some("N"), Some("v2!")));
+}
+
+#[test]
+fn oprydning_beholder_egne_og_beskyttede() {
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    put(&g, "mods/a.jar", "egen");
+    let mine = b.create("i", &g, make("min", false, &s("1"), &[]), &quiet).unwrap();
+    let mut keep = vec![];
+    for n in 0..20 {
+        put(&g, "mods/a.jar", &format!("auto nummer {n}{}", "x".repeat(n)));
+        let id = b.create("i", &g, make("auto", true, &s("1"), &keep), &quiet).unwrap();
+        if n == 0 { keep.push(id); }
+    }
+    let same = b.create("i", &g, make("uændret", true, &s("1"), &keep), &quiet).unwrap();
+    let list = b.list("i").unwrap();
+    assert_eq!((list[0].id.as_str(), list.len()), (same.as_str(), 17)); // 15 automatiske + den beskyttede + min egen
+    let both = [mine.clone(), keep[0].clone()];
+    for (id, text) in [(&mine, "egen"), (&keep[0], "auto nummer 0")] {
+        b.restore("i", &g, id, false, &s("1"), &both, &quiet).unwrap();
+        assert_eq!(get(&g, "mods/a.jar").unwrap(), text);
+    }
+    b.remove_all("i").unwrap();
+    assert_eq!(fs::read_dir(b.objects()).unwrap().flatten().flat_map(|d| fs::read_dir(d.path()).unwrap()).count(), 0);
+}
+
+#[test]
+fn mange_filer_med_samme_indhold() {
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    for round in 0..15 {
+        for n in 0..16 { put(&g, &format!("config/{n}.cfg"), &format!("ens {round}")); }
+        b.create("i", &g, make("x", true, &s("1"), &[]), &quiet).unwrap();
+    }
+    assert_eq!(b.all("i").unwrap()[0].files.len(), 16);
+}
+
+#[test]
+fn velkomst_skriver_kun_egne_indstillinger() {
+    let ids = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let t = Tmp::new();
+    features::write_settings(&t.0, &ids(&["fps", "fullbright", "sprint"])).unwrap();
+    assert_eq!(fs::read_dir(t.0.join("config/huds")).unwrap().count(), 1);
+    assert!(read_json(&t.0.join("config/huds/1000-fps.json")).unwrap()["hudClass"].as_str().unwrap().ends_with(".FpsHud"));
+    assert_eq!(read_json(&t.0.join("config/gammautils.json")).unwrap()["gamma"]["value"], 15);
+    assert_eq!(get(&t.0, "options.txt").unwrap(), "toggleSprint:true\n");
+    let bare = Tmp::new();
+    features::write_settings(&bare.0, &ids(&["zoom"])).unwrap();
+    assert_eq!(fs::read_dir(&bare.0).unwrap().count(), 0);
+}
+
+/// Filer, som Electron-udgaven har skrevet, kan læses og gemmes igen uden at miste noget.
+#[test]
+fn laeser_den_gamle_udgaves_data() {
+    let t = Tmp::new();
+    let old = json!([
+        { "id": "a", "name": "Én", "mc": "1.21.11", "loader": "fabric", "loaderVersion": "0.18.4", "memoryMb": 4096, "jvm": "", "java": "auto", "profile": "quality", "created": 1767000000000i64, "undo": { "snapshot": "s", "profile": "Flot grafik" }, "ukendt": 7 },
+        { "id": "b", "name": "To", "mc": "1.8.9", "loader": "vanilla", "memoryMb": 2048, "jvm": "", "created": 1767000000001i64 }
+    ]);
+    write_json(&t.0.join("instances.json"), &old).unwrap();
+    write_json(&t.0.join("backups/instances/a/s.json"), &json!({ "id": "s", "at": 1767000000000i64, "reason": "Før", "auto": true,
+        "settings": { "mc": "1.21.11", "loader": "vanilla", "memoryMb": 2048, "jvm": "", "java": "auto" }, "files": { "mods/x.jar": { "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709", "size": 0, "mtime": 1767000000000.1234 } } })).unwrap();
+    let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
+    assert_eq!((e.backups("a").unwrap()[0].mods, e.instance("b").unwrap().java), (1, "auto".into()));
+    e.create_backup("b").unwrap();
+    e.update_instance("b", &engine::Input { name: "To igen".into(), mc: "1.8.9".into(), memory_mb: 2048, ..Default::default() }).unwrap();
+    let now = read_json(&t.0.join("instances.json")).unwrap();
+    assert_eq!(now[0], old[0]);
+    assert_eq!(now[1]["name"], "To igen");
+    // En ødelagt liste må aldrig blive overskrevet af en tom.
+    fs::write(t.0.join("instances.json"), "[{").unwrap();
+    assert!(engine::Engine::new(t.0.clone(), Box::new(|| {})).is_err());
+    assert_eq!(get(&t.0, "instances.json").unwrap(), "[{");
+}
+
+#[test]
+fn klon_mods_og_gendannelse_gennem_motoren() {
+    let t = Tmp::new();
+    let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
+    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), fabric: true, memory_mb: 2048, ..Default::default() }).unwrap();
+    let jar = t.0.join("min mod.jar");
+    make_zip(&jar, "fabric.mod.json", "{\"id\":\"min\",\"name\":\"Min\nmod\",\"version\":\"1\"}".as_bytes());
+    e.add_mods(&i.id, &[jar]).unwrap();
+    assert_eq!(e.mods(&i.id)[0].name, "Min mod");
+    let copy = e.clone_instance(&i.id).unwrap();
+    e.toggle_mod(&i.id, "min mod.jar", false).unwrap();
+    assert_eq!((e.mods(&i.id)[0].enabled, e.mods(&copy.id)[0].enabled), (false, true)); // klonen er uafhængig
+    let first = e.backups(&i.id).unwrap().pop().unwrap();
+    e.restore_backup(&i.id, &first.id, false).unwrap();
+    assert!(e.mods(&i.id).is_empty());
+    assert_eq!(e.state().status(&i.id).phase, engine::Phase::Idle);
+    for bad in ["", "../x", "a/b"] { assert!(e.create_instance(&engine::Input { name: "A".into(), mc: bad.into(), ..Default::default() }).is_err(), "{bad}"); }
+}
+
+#[cfg(windows)]
+#[test]
+fn loginnoegler_er_krypterede() {
+    let closed = system::protect("hemmelig".as_bytes(), false).unwrap();
+    assert!(!closed.windows(8).any(|w| w == b"hemmelig"));
+    assert_eq!(system::protect(&closed, true).unwrap(), b"hemmelig");
+    assert!(system::protect(b"noget andet", true).is_none());
+}
+
+#[test]
+fn registreringsdatabasen() {
+    let t = "\r\nHKEY_LOCAL_MACHINE\\X\\0001\r\n    DriverDesc    REG_SZ    NVIDIA GeForce RTX 4060\r\n\r\nHKEY_LOCAL_MACHINE\\X\\0002\r\n    Andet    REG_SZ    x\r\n";
+    assert_eq!(system::parse_reg(t, "DriverDesc"), [("HKEY_LOCAL_MACHINE\\X\\0001".to_string(), "NVIDIA GeForce RTX 4060".to_string())]);
+}

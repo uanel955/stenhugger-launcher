@@ -1,0 +1,35 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency: { group: build, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env: { CARGO_TERM_COLOR: never, RUST_BACKTRACE: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Tjek koden
+        run: cargo check --release --features selftest --tests --bins
+      - name: Byg
+        run: cargo build --release --features selftest --tests --bins
+      - name: Prøver
+        run: cargo test --release --features selftest --test unit
+      - name: Prøver mod de rigtige servere
+        run: cargo test --release --features selftest --test live -- --ignored --nocapture
+      - name: Skærmbilleder
+        if: ${{ !cancelled() }}
+        shell: bash
+        timeout-minutes: 5
+        run: mkdir -p shots && ./target/release/stenhugger.exe --selftest "$PWD/shots"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: shots, path: shots, retention-days: 7, if-no-files-found: ignore }
+      - name: Den færdige udgave
+        run: cargo build --release --bins
+      - uses: actions/upload-artifact@v4
+        with: { name: Stenhugger, path: target/release/stenhugger.exe, retention-days: 30 }

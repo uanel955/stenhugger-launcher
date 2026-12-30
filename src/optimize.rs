@@ -1,0 +1,247 @@
+use crate::content::{edit_options, list_mods, read_options, set_mod_enabled};
+use crate::files::*;
+use crate::modrinth;
+use crate::system::Hardware;
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct ModInfo { pub slug: &'static str, pub name: &'static str, pub why: &'static str, pub shader: bool, pub excludes: Option<&'static str> }
+
+const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo { ModInfo { slug, name, why, shader: false, excludes: None } }
+
+static MODS: [ModInfo; 10] = [
+    m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
+    m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
+    m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
+    m("entityculling", "Entity Culling", "Springer væsener og kister over, som du alligevel ikke kan se."),
+    m("immediatelyfast", "ImmediatelyFast", "Gør tekst, menuer og partikler hurtigere at tegne."),
+    m("iris", "Iris", "Gør det muligt at bruge shaders sammen med Sodium."),
+    ModInfo { shader: true, ..m("complementary-reimagined", "Complementary Reimagined", "En shaderpakke. Den lægges klar, og du slår den til i spillet under Videoindstillinger.") },
+    m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
+    ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
+    m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
+];
+fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
+
+pub const CORE: [&str; 5] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast"];
+
+pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str] }
+
+pub static PROFILES: [Profile; 4] = [
+    Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"] },
+    Profile { id: "balanced", name: "Balanceret", about: "Pænt og flydende. Standardvalget.", extra: &[], experimental: &[] },
+    Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"] },
+    Profile { id: "massive", name: "Kæmpe verdener", about: "Meget lang synsvidde med Distant Horizons eller Voxy.", extra: &["distanthorizons"], experimental: &["voxy", "c2me-fabric"] },
+];
+pub fn profile(id: &str) -> Option<&'static Profile> { PROFILES.iter().find(|p| p.id == id) }
+
+fn wanted_options(profile: &str, hw: &Hardware) -> Vec<(&'static str, String)> {
+    let v = hw.vram_mb;
+    let o = |r: u32, s: u32, extra: &[(&'static str, &str)]| {
+        let mut l = vec![("renderDistance", r.to_string()), ("simulationDistance", s.to_string())];
+        l.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+        l
+    };
+    match profile {
+        "fps" => o(10, 6, &[("enableVsync", "false"), ("maxFps", "260"), ("particles", "1"), ("entityShadows", "false"), ("biomeBlendRadius", "1")]),
+        "quality" => o(if v >= 7500 { 20 } else { 12 }, 10, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "5")]),
+        "massive" => o(12, 8, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "2")]),
+        _ => o(if v >= 6000 { 16 } else { 12 }, 8, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "2")]),
+    }
+}
+
+fn option_name(k: &str) -> &str {
+    match k { "renderDistance" => "Synsvidde", "simulationDistance" => "Simulationsafstand", "enableVsync" => "VSync", "maxFps" => "FPS-grænse", "particles" => "Partikler", "entityShadows" => "Skygger under væsener", "biomeBlendRadius" => "Biome-overgange", _ => k }
+}
+fn show(k: &str, v: &str) -> String {
+    match (k, v) {
+        ("particles", "0") => "alle", ("particles", "1") => "færre", ("particles", "2") => "få",
+        ("maxFps", n) if n.parse::<u32>().is_ok_and(|n| n >= 260) => "ingen",
+        (_, "true") => "til", (_, "false") => "fra", _ => v,
+    }.into()
+}
+
+pub fn gb(mb: u64) -> String { let t = (mb as f64 / 102.4).round() / 10.0; format!("{t}").replace('.', ",") + " GB" }
+
+/// Aldrig over halvdelen af maskinens hukommelse; resten skal Windows og grafikdriveren bruge.
+pub fn recommend_memory(profile: &str, ram_mb: u64, mods: usize) -> u64 {
+    let cap = (ram_mb / 2 / 512 * 512).max(2048);
+    cap.min(match profile { "fps" => 4096, "quality" => 6144, "massive" => 8192, _ => if mods > 50 { 6144 } else { 4096 } })
+}
+
+#[derive(Clone)]
+struct Have { dir: &'static str, file: String, enabled: bool, version: String }
+
+fn installed_projects(game_dir: &Path) -> Res<HashMap<String, Have>> {
+    let mut files: Vec<(&str, String, bool)> = list_mods(game_dir).into_iter().map(|m| ("mods", m.file, m.enabled)).collect();
+    for e in fs::read_dir(game_dir.join("shaderpacks")).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.to_lowercase().ends_with(".zip") { files.push(("shaderpacks", n, true)); }
+    }
+    let hashes = files.iter().map(|(d, f, _)| sha1_file(&game_dir.join(d).join(f))).collect::<Res<Vec<_>>>()?;
+    let known = modrinth::by_hash(&hashes)?;
+    let mut out = HashMap::new();
+    for ((dir, file, enabled), h) in files.into_iter().zip(hashes) {
+        if let Some(p) = known[&h]["project_id"].as_str() { out.insert(p.to_string(), Have { dir, file, enabled, version: known[&h]["id"].as_str().unwrap_or("").into() }); }
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind { Loader, Mod, Memory, Java, Options }
+
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub id: String, pub kind: Kind, pub experimental: bool, pub title: String, pub excludes: Option<&'static str>,
+    pub from: String, pub to: String, pub why: String, pub details: Vec<String>,
+    version: Value, enable_file: Option<String>, memory: u64, options: Vec<(String, String)>,
+}
+
+impl Change {
+    fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
+        Change { id: id.into(), kind, experimental: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, enable_file: None, memory: 0, options: vec![] }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Plan { pub profile: String, pub changes: Vec<Change>, pub in_place: Vec<String>, pub unavailable: Vec<String>, pub note: String }
+
+pub struct Target<'a> { pub mc: &'a str, pub fabric: bool, pub memory_mb: u64, pub java: &'a str }
+
+/// Fortæller, hvad en mod trækker med sig, så intet bliver hentet uden varsel.
+fn dependency_note(v: &Value) -> Res<String> {
+    let mut notes = vec![];
+    for d in v["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required") {
+        let Some(p) = d["project_id"].as_str() else { continue };
+        let title = modrinth::title(p)?;
+        notes.push(match d["version_id"].as_str() {
+            Some(id) => format!("Kræver {title} i version {}, som så bruges i stedet for den nyeste.", modrinth::version(id)?["version_number"].as_str().unwrap_or("?")),
+            None => format!("Henter også {title}, hvis den mangler."),
+        });
+    }
+    Ok(notes.join(" "))
+}
+
+/// Beregner forslag uden at ændre noget.
+pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, required_java: u32) -> Res<Plan> {
+    let p = profile(profile_id).ok_or("Ukendt profil")?;
+    let mut out = Plan { profile: profile_id.into(), ..Default::default() };
+    if !t.fabric { out.changes.push(Change::new("loader", Kind::Loader, "Skift til Fabric", "Uden mods", "Fabric", "Kræves for at bruge ydelsesmods. Dine verdener kan stadig åbnes.")); }
+
+    let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
+    let installed = installed_projects(game_dir)?;
+    let found: Mutex<HashMap<&str, (Value, String)>> = Mutex::default();
+    pool(&wanted, 8, &|| {}, |(m, _)| {
+        if let Some(v) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })? {
+            let note = dependency_note(&v)?;
+            found.lock().unwrap().insert(m.slug, (v, note));
+        }
+        Ok(())
+    })?;
+    let mut found = found.into_inner().unwrap();
+    for (m, experimental) in wanted {
+        let Some((v, needs)) = found.remove(m.slug) else { out.unavailable.push(m.name.into()); continue };
+        let have = installed.get(v["project_id"].as_str().unwrap_or(""));
+        if have.is_some_and(|h| h.enabled) { out.in_place.push(m.name.into()); continue; }
+        let kind = v["version_type"].as_str().unwrap_or("release");
+        let unstable = if kind != "release" { format!("Kun udgivet som {kind} til {}.", t.mc) } else { String::new() };
+        let why = [m.why, &unstable, &needs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", v["version_number"].as_str().unwrap_or("?")) };
+        out.changes.push(Change { experimental: experimental || kind != "release", excludes: m.excludes, enable_file: have.map(|h| h.file.clone()), ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
+        out.changes.last_mut().unwrap().version = v;
+    }
+
+    let memory = recommend_memory(profile_id, hw.ram_mb, list_mods(game_dir).len());
+    if memory == t.memory_mb { out.in_place.push(format!("{} hukommelse", gb(memory))); } else {
+        let why = if t.memory_mb > memory { "Mere end nødvendigt giver ikke flere FPS og kan give længere pauser." } else { "Passer til profilen og efterlader nok til Windows." };
+        out.changes.push(Change { memory, ..Change::new("memory", Kind::Memory, "Hukommelse", &gb(t.memory_mb), &gb(memory), why) });
+    }
+    let chosen = hw.javas.iter().find(|j| j.exe.to_string_lossy() == t.java);
+    if t.java != "auto" && chosen.is_none_or(|c| c.major != required_java) {
+        out.changes.push(Change::new("java", Kind::Java, "Java", &chosen.map_or("Mangler".into(), |c| format!("Java {}", c.major)), &format!("Java {required_java} (automatisk)"), &format!("Minecraft {} er lavet til Java {required_java}.", t.mc)));
+    } else { out.in_place.push(format!("Java {required_java}")); }
+
+    if let Some(current) = read_options(game_dir) {
+        let diff: Vec<_> = wanted_options(profile_id, hw).into_iter().filter(|(k, v)| current.get(*k).is_some_and(|c| c != v)).collect();
+        if diff.is_empty() { out.in_place.push("Billedindstillinger".into()); } else {
+            out.changes.push(Change {
+                details: diff.iter().map(|(k, v)| format!("{}: {} → {}", option_name(k), show(k, &current[*k]), show(k, v))).collect(),
+                options: diff.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                ..Change::new("options", Kind::Options, "Billedindstillinger", "", "", "Ændrer kun disse linjer i options.txt.")
+            });
+        }
+    } else { out.note = "Start spillet én gang, så kan launcheren også tilpasse billedindstillinger.".into(); }
+    Ok(out)
+}
+
+#[derive(Clone)]
+pub struct Pick { pub version: Value, pub by: String, pub shader: bool, pub pinned: bool }
+
+/// Finder de præcise versioner, også af mods som de valgte kræver.
+pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
+    let id = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    let mut out: Vec<(String, Pick)> = vec![];
+    let mut pins: HashMap<String, (String, String)> = HashMap::new();
+    let mut queue: VecDeque<Pick> = picked.into();
+    while let Some(item) = queue.pop_front() {
+        let project = id(&item.version, "project_id");
+        let at = out.iter().position(|o| o.0 == project);
+        if !item.pinned && (at.is_some() || pins.contains_key(&project)) { continue; }
+        match at { Some(i) => out[i].1 = item.clone(), None => out.push((project, item.clone())) }
+        for d in item.version["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required") {
+            let Some(p) = d["project_id"].as_str() else { continue };
+            if let Some(vid) = d["version_id"].as_str() {
+                if let Some(old) = pins.get(p) {
+                    if old.0 != vid { return Err(format!("{} og {} kræver hver sin version af samme mod. Fravælg en af dem.", old.1, item.by)); }
+                    continue;
+                }
+                pins.insert(p.into(), (vid.into(), item.by.clone()));
+                queue.push_back(Pick { version: modrinth::version(vid)?, by: item.by.clone(), shader: false, pinned: true });
+            } else if !out.iter().any(|o| o.0 == p) {
+                let v = modrinth::best_version(p, mc, "fabric")?.ok_or(format!("{} kræver en mod, der ikke findes til Minecraft {mc}", item.by))?;
+                queue.push_back(Pick { version: v, by: item.by.clone(), shader: false, pinned: false });
+            }
+        }
+    }
+    Ok(out.into_iter().map(|o| o.1).collect())
+}
+
+#[derive(Default, Debug)]
+pub struct Applied { pub fabric: bool, pub memory_mb: Option<u64>, pub auto_java: bool }
+
+/// Udfører de valgte ændringer. Kalderen har allerede taget en sikkerhedskopi.
+pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Applied> {
+    let picked: Vec<&Change> = plan.changes.iter().filter(|c| ids.contains(&c.id)).collect();
+    for c in &picked { if let Some(x) = c.excludes.filter(|x| ids.iter().any(|i| i == x)) { return Err(format!("Vælg enten {} eller {}, ikke begge", c.title, info(x).map_or(x, |m| m.name))); } }
+    let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), shader: info(&c.id).is_some_and(|m| m.shader), pinned: false }).collect();
+    if mods.iter().any(|m| !m.shader) && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
+
+    let resolved = resolve_mods(mods, mc)?;
+    let installed = installed_projects(game_dir)?;
+    let (mut tasks, mut replace, mut enable) = (vec![], vec![], vec![]);
+    for p in &resolved {
+        let have = installed.get(p.version["project_id"].as_str().unwrap_or(""));
+        let other = p.pinned && have.is_some_and(|h| p.version["id"] != h.version.as_str());
+        if let Some(h) = have { if other { replace.push(game_dir.join(h.dir).join(&h.file)); } else { if !h.enabled { enable.push(h.file.clone()); } continue; } }
+        tasks.push(modrinth::task(&p.version, &game_dir.join(if p.shader { "shaderpacks" } else { "mods" }))?);
+    }
+    let kept: Vec<_> = tasks.iter().map(|t| t.dest.clone()).collect();
+    download_all(tasks, &Cancel::new(), false, progress)?;
+    for f in replace.iter().filter(|f| !kept.contains(f)) { fs::remove_file(f).map_err(io)?; }
+    for f in enable { set_mod_enabled(game_dir, &f, true)?; }
+
+    let mut done = Applied::default();
+    for c in picked {
+        match c.kind {
+            Kind::Loader => done.fabric = true,
+            Kind::Memory => done.memory_mb = Some(c.memory),
+            Kind::Java => done.auto_java = true,
+            Kind::Options => { let f = game_dir.join("options.txt"); let text = fs::read_to_string(&f).map_err(io)?; fs::write(&f, edit_options(&text, &c.options)).map_err(io)?; }
+            Kind::Mod => {}
+        }
+    }
+    Ok(done)
+}

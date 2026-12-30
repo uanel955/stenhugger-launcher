@@ -1,0 +1,520 @@
+//! Alt, launcheren kan gøre. Brugerfladen kalder ind her fra baggrundstråde og læser tilstanden under tegning.
+use crate::auth::{self, Account};
+use crate::backup::{Backups, Make, Settings, Summary};
+use crate::content::{list_mods, list_worlds, set_mod_enabled, Mod, World};
+use crate::files::*;
+use crate::install::{Installer, PrepOptions};
+use crate::launch::{launch, LaunchOptions, Line};
+use crate::optimize::{self, gb, Applied, Plan, Target};
+use crate::system::{self, Hardware, Java};
+use crate::{features, pack};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Stenhuggers app-registrering hos Microsoft. Id'et er offentligt; der findes ingen hemmelig nøgle.
+pub const CLIENT_ID: &str = "f06862b8-72ff-4fd3-8b76-98eac8866729";
+const LOG_MAX: usize = 2000;
+pub const LOGIN_FIRST: &str = "Log ind med en konto, der ejer Minecraft, for at spille.";
+const BUSY: &str = "Luk spillet, eller vent til instansen er færdig";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Undo { pub snapshot: String, pub profile: String }
+
+fn auto() -> String { "auto".into() }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Instance {
+    pub id: String,
+    pub name: String,
+    pub mc: String,
+    pub loader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub loader_version: Option<String>,
+    pub memory_mb: u64,
+    #[serde(default)] pub jvm: String,
+    #[serde(default = "auto")] pub java: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub profile: Option<String>,
+    #[serde(default)] pub created: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub last_played: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub undo: Option<Undo>,
+    /// Felter, en anden udgave af launcheren har skrevet, går ikke tabt.
+    #[serde(flatten)] pub other: Map<String, Value>,
+}
+
+impl Instance {
+    pub fn fabric(&self) -> bool { self.loader == "fabric" }
+    pub fn used(&self) -> i64 { self.last_played.unwrap_or(self.created) }
+    /// Det, en sikkerhedskopi husker om selve instansen (navnet er ikke en del af opsætningen).
+    pub fn settings(&self) -> Settings {
+        Settings { mc: Some(self.mc.clone()), loader: Some(self.loader.clone()), loader_version: self.loader_version.clone(), memory_mb: Some(self.memory_mb), jvm: Some(self.jvm.clone()), java: Some(self.java.clone()), profile: self.profile.clone() }
+    }
+    fn set(&mut self, s: Settings) {
+        if let Some(mc) = s.mc { self.mc = mc; }
+        if let Some(l) = s.loader { self.loader = l; }
+        if let Some(m) = s.memory_mb { self.memory_mb = m; }
+        self.loader_version = s.loader_version;
+        self.jvm = s.jvm.unwrap_or_default();
+        self.java = s.java.unwrap_or_else(auto);
+        self.profile = s.profile;
+    }
+}
+
+/// Det, man kan rette i en instans.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Input { pub name: String, pub mc: String, pub fabric: bool, pub memory_mb: u64, pub jvm: String, pub java: String }
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Phase { #[default] Idle, Installing, Running, Working }
+
+#[derive(Clone, Default, Debug)]
+pub struct Status { pub phase: Phase, pub label: String, pub done: u64, pub total: u64, pub files: bool, pub used_mb: Option<u64>, pub error: Option<String> }
+
+#[derive(Clone, Debug)]
+pub struct WorldRef { pub world: World, pub instance: String, pub instance_name: String }
+
+#[derive(Clone, Debug, Default)]
+pub struct Overview { pub mods: usize, pub off: usize, pub java: String, pub health: Vec<(bool, String)>, pub worlds: Vec<WorldRef> }
+
+#[derive(Default)]
+pub struct State {
+    pub instances: Vec<Instance>,
+    pub account: Option<Account>,
+    pub status: HashMap<String, Status>,
+    pub logs: HashMap<String, VecDeque<Line>>,
+    active: HashMap<String, Cancel>,
+    login: Option<Cancel>,
+}
+
+impl State {
+    pub fn get(&self, id: &str) -> Res<&Instance> { self.instances.iter().find(|i| i.id == id).ok_or("Instansen findes ikke længere".into()) }
+    pub fn status(&self, id: &str) -> Status { self.status.get(id).cloned().unwrap_or_default() }
+}
+
+pub struct Engine {
+    root: PathBuf,
+    installer: Installer,
+    backups: Backups,
+    state: Mutex<State>,
+    hardware: (Mutex<Option<Hardware>>, Condvar),
+    pub max_mb: u64,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("STENHUGGER_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").or(std::env::var_os("HOME")).unwrap_or_default()).join(".stenhugger"))
+}
+
+impl Engine {
+    /// `wake` kaldes, når der er noget nyt at tegne.
+    pub fn new(root: PathBuf, wake: Box<dyn Fn() + Send + Sync>) -> Res<Arc<Engine>> {
+        let file = root.join("instances.json");
+        // Ingen fallback ved ødelagt fil: ellers ville næste gem overskrive listen over instanser.
+        let instances: Vec<Instance> = if file.exists() { serde_json::from_value(read_json(&file)?).map_err(|e| format!("{}: {e}", file.display()))? } else { vec![] };
+        let account = read_json(&root.join("account-native.json")).ok().and_then(|v| {
+            serde_json::from_slice(&system::protect(&B64.decode(v["data"].as_str()?).ok()?, true)?).ok()
+        });
+        let seed = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(".minecraft"));
+        let engine = Arc::new(Engine {
+            installer: Installer::new(root.clone(), seed), backups: Backups::new(root.join("backups")),
+            state: Mutex::new(State { instances, account, ..Default::default() }), hardware: Default::default(),
+            max_mb: (system::memory().0 * 4 / 5 / 512 * 512).max(1024), root, wake,
+        });
+        let e = engine.clone();
+        std::thread::spawn(move || {
+            let hw = system::detect();
+            *e.hardware.0.lock().unwrap() = Some(hw);
+            e.hardware.1.notify_all();
+            (e.wake)();
+        });
+        Ok(engine)
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|p| p.into_inner()) }
+    pub fn hardware_now(&self) -> Option<Hardware> { self.hardware.0.lock().unwrap().clone() }
+    pub fn hardware(&self) -> Hardware {
+        let mut g = self.hardware.0.lock().unwrap();
+        while g.is_none() { g = self.hardware.1.wait(g).unwrap(); }
+        g.clone().unwrap()
+    }
+    #[cfg(feature = "selftest")]
+    pub fn fake_hardware(&self, hw: Hardware) { self.hardware(); *self.hardware.0.lock().unwrap() = Some(hw); }
+
+    pub fn instance(&self, id: &str) -> Res<Instance> { self.state().get(id).cloned() }
+    pub fn game_dir(&self, id: &str) -> PathBuf { self.root.join("instances").join(id) }
+
+    fn save(&self, s: &State) -> Res<()> { write_json(&self.root.join("instances.json"), &s.instances) }
+    /// Retter en instans og gemmer listen.
+    fn edit(&self, id: &str, f: impl FnOnce(&mut Instance)) -> Res<()> {
+        let mut s = self.state();
+        f(s.instances.iter_mut().find(|i| i.id == id).ok_or("Instansen findes ikke længere")?);
+        self.save(&s)
+    }
+
+    pub fn set_status(&self, id: &str, st: Status) { self.state().status.insert(id.into(), st); (self.wake)(); }
+    pub fn set_error(&self, id: &str, error: Option<String>) { self.state().status.entry(id.into()).or_default().error = error; (self.wake)(); }
+    pub fn working(&self) -> bool { self.state().status.values().any(|s| s.phase == Phase::Working) }
+
+    /// En fremskridtsmåler, der højst opdaterer 12 gange i sekundet.
+    fn step<'a>(&'a self, id: &'a str, phase: Phase, files: bool) -> impl Fn(&str, u64, u64) + Sync + 'a {
+        let last = Mutex::new(None::<Instant>);
+        move |label, done, total| {
+            {
+                let mut l = last.lock().unwrap();
+                if done > 0 && l.is_some_and(|t| t.elapsed() < Duration::from_millis(80)) { return; }
+                *l = Some(Instant::now());
+            }
+            self.set_status(id, Status { phase, label: label.into(), done, total, files, ..Default::default() });
+        }
+    }
+
+    fn begin(&self, id: &str, phase: Phase, label: &str, busy: &str) -> Res<Cancel> {
+        let cancel = Cancel::new();
+        let mut s = self.state();
+        if s.active.contains_key(id) { return Err(busy.into()); }
+        s.active.insert(id.into(), cancel.clone());
+        s.status.insert(id.into(), Status { phase, label: label.into(), ..Default::default() });
+        drop(s);
+        (self.wake)();
+        Ok(cancel)
+    }
+    fn end(&self, id: &str, error: Option<String>) { self.state().active.remove(id); self.set_status(id, Status { error, ..Default::default() }); }
+
+    /// Kører en ændring af instansens filer, mens start og andre ændringer er spærret.
+    fn exclusive<T>(&self, id: &str, label: &str, f: impl FnOnce(Instance) -> Res<T>) -> Res<T> {
+        let inst = self.instance(id)?;
+        self.begin(id, Phase::Working, label, BUSY)?;
+        let _end = Defer(|| self.end(id, None)); // også hvis noget går helt galt
+        f(inst)
+    }
+
+    fn backup(&self, inst: &Instance, reason: &str, auto: bool) -> Res<String> {
+        let step = self.step(&inst.id, Phase::Working, true);
+        let keep: Vec<String> = inst.undo.iter().map(|u| u.snapshot.clone()).collect();
+        self.backups.create(&inst.id, &self.game_dir(&inst.id), Make { reason, auto, settings: &inst.settings(), keep: &keep }, &|d, t| step("Tager sikkerhedskopi", d, t))
+    }
+
+    fn change_mods(&self, id: &str, reason: &str, f: impl FnOnce(&Path) -> Res<()>) -> Res<()> {
+        self.exclusive(id, "Tager sikkerhedskopi", |inst| { self.backup(&inst, reason, true)?; f(&self.game_dir(id)) })
+    }
+
+    fn clean(&self, i: &Input) -> Res<Input> {
+        let name: String = i.name.trim().chars().take(40).collect();
+        if name.is_empty() { return Err("Giv instansen et navn".into()); }
+        if i.mc.is_empty() || i.mc.contains("..") || !i.mc.chars().all(|c| c.is_ascii_alphanumeric() || "_.- ".contains(c)) { return Err("Vælg en Minecraft-version".into()); }
+        let java = if i.java.is_empty() { auto() } else { i.java.clone() };
+        let memory_mb = if i.memory_mb == 0 { 4096 } else { i.memory_mb }.clamp(512, self.max_mb.max(512));
+        Ok(Input { name, java, memory_mb, jvm: i.jvm.chars().take(2000).collect(), ..i.clone() })
+    }
+
+    fn fresh(&self, i: &Input) -> Res<Instance> {
+        let c = self.clean(i)?;
+        Ok(Instance { id: new_id(), name: c.name, mc: c.mc, loader: if c.fabric { "fabric" } else { "vanilla" }.into(), memory_mb: c.memory_mb, jvm: c.jvm, java: c.java, created: now_ms(), ..Default::default() })
+    }
+
+    fn add(&self, inst: Instance) -> Res<Instance> { let mut s = self.state(); s.instances.push(inst.clone()); self.save(&s)?; Ok(inst) }
+
+    /* ---------- Instanser ---------- */
+
+    pub fn versions(&self) -> Res<Vec<(String, bool)>> {
+        Ok(self.installer.manifest()?["versions"].as_array().into_iter().flatten().map(|v| (v["id"].as_str().unwrap_or("").to_string(), v["type"] == "release")).collect())
+    }
+
+    pub fn create_instance(&self, i: &Input) -> Res<Instance> {
+        let inst = self.fresh(i)?;
+        fs::create_dir_all(self.game_dir(&inst.id)).map_err(io)?;
+        self.add(inst)
+    }
+
+    /// Velkomsten: instansen kommer først på listen, når alt er hentet. `progress` får tekst, hentet og samlet.
+    pub fn create_starter(&self, name: &str, mc: &str, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Instance> {
+        let mut inst = self.fresh(&Input { name: name.into(), mc: mc.into(), ..Default::default() })?;
+        let dir = self.game_dir(&inst.id);
+        fs::create_dir_all(&dir).map_err(io)?;
+        let made = features::install(&dir, mc, ids, progress).and_then(|fabric| {
+            if fabric { inst.loader = "fabric".into(); }
+            inst.memory_mb = optimize::recommend_memory("balanced", self.hardware().ram_mb, ids.len());
+            inst.profile = ids.iter().any(|i| i == "boost").then(|| "balanced".into());
+            self.add(inst)
+        });
+        if made.is_err() { let _ = fs::remove_dir_all(&dir); } // kun den mappe, vi selv lige har lavet
+        made
+    }
+
+    pub fn update_instance(&self, id: &str, input: &Input) -> Res<String> {
+        self.exclusive(id, "Gemmer", |inst| {
+            let next = self.clean(input)?;
+            if next.java != "auto" && next.java != inst.java && !self.hardware().javas.iter().any(|j| j.exe.to_string_lossy() == next.java) { return Err("Vælg en Java fra listen".into()); }
+            let moved = next.mc != inst.mc;
+            let other_loader = next.fabric != inst.fabric();
+            if moved || other_loader { self.backup(&inst, &if moved { format!("Før skift til {}", next.mc) } else { "Før skift af mod-loader".into() }, true)?; }
+            self.edit(id, |i| {
+                i.name = next.name; i.mc = next.mc; i.memory_mb = next.memory_mb; i.jvm = next.jvm; i.java = next.java;
+                i.loader = if next.fabric { "fabric" } else { "vanilla" }.into();
+                if moved || other_loader { i.loader_version = None; }
+                // Fortryd ville ellers nedgradere Minecraft under verdener, der er åbnet i den nye. Kopien findes stadig.
+                if moved { i.undo = None; }
+            })?;
+            let mods = if moved { list_mods(&self.game_dir(id)).iter().filter(|m| m.enabled).count() } else { 0 };
+            Ok(if mods > 0 { format!("Dine {mods} mods er lavet til den gamle version og skal måske opdateres. En sikkerhedskopi ligger under Kopier.") } else { "Ændringerne er gemt.".into() })
+        })
+    }
+
+    pub fn delete_instance(&self, id: &str) -> Res<()> {
+        self.exclusive(id, "Sletter", |_| {
+            let dir = self.game_dir(id);
+            // Papirkurven, fordi mappen indeholder spillerens verdener.
+            if dir.exists() { trash::delete(&dir).map_err(|e| format!("Mappen kunne ikke flyttes til papirkurven: {e}"))?; }
+            let mut s = self.state();
+            s.instances.retain(|i| i.id != id);
+            self.save(&s)
+        })?;
+        self.backups.remove_all(id)
+    }
+
+    pub fn clone_instance(&self, id: &str) -> Res<Instance> {
+        self.exclusive(id, "Kopierer instansen", |inst| {
+            let name = format!("{} (kopi)", inst.name.chars().take(32).collect::<String>());
+            let copy = Instance { id: new_id(), name, created: now_ms(), undo: None, last_played: None, ..inst };
+            let to = self.game_dir(&copy.id);
+            if let Err(e) = copy_dir(&self.game_dir(id), &to) { let _ = fs::remove_dir_all(&to); return Err(e); }
+            self.add(copy)
+        })
+    }
+
+    pub fn export_instance(&self, id: &str, dest: &Path, worlds: bool) -> Res<String> {
+        self.exclusive(id, "Eksporterer", |inst| {
+            let loader = self.loader(&inst)?;
+            let step = self.step(id, Phase::Working, true);
+            let (linked, bundled) = pack::export(&inst.name, &inst.mc, loader.as_deref(), &self.game_dir(id), dest, worlds, &|d, t| step("Eksporterer", d, t))?;
+            Ok(format!("{} er gemt. {linked} filer hentes fra Modrinth, {bundled} ligger i pakken.", dest.file_name().unwrap_or_default().to_string_lossy()))
+        })
+    }
+
+    pub fn open_folder(&self, id: &str, sub: &str) -> Res<()> {
+        self.instance(id)?;
+        let dir = self.game_dir(id).join(sub);
+        fs::create_dir_all(&dir).map_err(io)?;
+        open::that_detached(dir).map_err(io)
+    }
+
+    /// Fabric-versionen: instansens egen, eller den nyeste, som så bliver husket.
+    fn loader(&self, inst: &Instance) -> Res<Option<String>> {
+        if !inst.fabric() { return Ok(None); }
+        if inst.loader_version.is_some() { return Ok(inst.loader_version.clone()); }
+        let v = self.installer.fabric_loader(&inst.mc)?;
+        self.edit(&inst.id, |i| i.loader_version = Some(v.clone()))?;
+        Ok(Some(v))
+    }
+
+    /* ---------- Overblik, mods og kopier ---------- */
+
+    pub fn overview(&self, id: &str) -> Res<Overview> {
+        let inst = self.instance(id)?;
+        let hw = self.hardware();
+        let mods = list_mods(&self.game_dir(id));
+        let (all, idle) = { let s = self.state(); (s.instances.clone(), !s.active.contains_key(id)) };
+        let mut worlds: Vec<WorldRef> = all.iter().flat_map(|i| list_worlds(&self.game_dir(&i.id)).into_iter().map(|world| WorldRef { world, instance: i.id.clone(), instance_name: i.name.clone() })).collect();
+        worlds.sort_by(|a, b| b.world.played.cmp(&a.world.played));
+        worlds.truncate(6);
+        let on: Vec<&Mod> = mods.iter().filter(|m| m.enabled).collect();
+        let need = self.installer.known_java(&inst.mc);
+        let own = hw.javas.iter().find(|j| inst.java != "auto" && j.exe.to_string_lossy() == inst.java);
+        let java = match (own, &need) {
+            (Some(j), _) => format!("Java {}, valgt af dig", j.version),
+            (None, Some((major, have))) => format!("Java {}, automatisk", have.clone().unwrap_or(major.to_string())),
+            _ => "Vælges automatisk".into(),
+        };
+        let mut health = vec![];
+        let mem = inst.memory_mb;
+        health.push(if mem * 10 > hw.ram_mb * 6 { (false, format!("{} er over halvdelen af maskinens hukommelse", gb(mem))) }
+            else if on.len() > 10 && mem < 3072 { (false, format!("{} er lidt til {} mods", gb(mem), on.len())) }
+            else { (true, "Hukommelsen passer til instansen".into()) });
+        let free = system::memory().1;
+        if idle && free < mem { health.push((false, format!("Kun {} ledig lige nu. Luk andre programmer, før du spiller.", gb(free)))); }
+        health.push(if on.iter().any(|m| m.id == "sodium") { (true, "Sodium tegner verdenen".into()) } else { (false, "Ingen ydelsesmod til grafikken".into()) });
+        if let (Some(j), Some((major, _))) = (own, &need) { if j.major != *major { health.push((false, format!("Minecraft {} er lavet til Java {major}", inst.mc))); } }
+        Ok(Overview { mods: on.len(), off: mods.len() - on.len(), java, health, worlds })
+    }
+
+    pub fn mods(&self, id: &str) -> Vec<Mod> { list_mods(&self.game_dir(id)) }
+
+    pub fn toggle_mod(&self, id: &str, file: &str, enabled: bool) -> Res<()> {
+        self.change_mods(id, if enabled { "Før en mod blev slået til" } else { "Før en mod blev slået fra" }, |dir| set_mod_enabled(dir, file, enabled))
+    }
+
+    pub fn remove_mod(&self, id: &str, file: &str) -> Res<()> {
+        self.change_mods(id, "Før en mod blev fjernet", |dir| {
+            if !list_mods(dir).iter().any(|m| m.file == file) { return Err("Modden findes ikke længere".into()); }
+            trash::delete(dir.join("mods").join(file)).map_err(|e| format!("Modden kunne ikke flyttes til papirkurven: {e}"))
+        })
+    }
+
+    pub fn add_mods(&self, id: &str, files: &[PathBuf]) -> Res<()> {
+        self.change_mods(id, "Før mods blev tilføjet", |dir| {
+            fs::create_dir_all(dir.join("mods")).map_err(io)?;
+            for f in files { fs::copy(f, dir.join("mods").join(f.file_name().ok_or("Ugyldig fil")?)).map_err(io)?; }
+            Ok(())
+        })
+    }
+
+    pub fn backups(&self, id: &str) -> Res<Vec<Summary>> { self.backups.list(id) }
+    pub fn create_backup(&self, id: &str) -> Res<()> { self.exclusive(id, "Tager sikkerhedskopi", |inst| self.backup(&inst, "Taget af dig", false).map(|_| ())) }
+
+    pub fn delete_backup(&self, id: &str, snap: &str) -> Res<()> {
+        self.exclusive(id, "Sletter kopi", |inst| {
+            self.backups.remove(id, snap)?;
+            if inst.undo.is_some_and(|u| u.snapshot == snap) { self.edit(id, |i| i.undo = None)?; }
+            Ok(())
+        })
+    }
+
+    fn restore(&self, inst: &Instance, snap: &str, all: bool) -> Res<()> {
+        let step = self.step(&inst.id, Phase::Working, true);
+        let keep: Vec<String> = inst.undo.iter().map(|u| u.snapshot.clone()).collect();
+        let settings = self.backups.restore(&inst.id, &self.game_dir(&inst.id), snap, all, &inst.settings(), &keep, &|d, t| step("Gendanner", d, t))?;
+        self.edit(&inst.id, |i| { i.set(settings); i.undo = None; })
+    }
+    pub fn restore_backup(&self, id: &str, snap: &str, worlds: bool) -> Res<()> { self.exclusive(id, "Gendanner", |inst| self.restore(&inst, snap, worlds)) }
+
+    /* ---------- Ydelse ---------- */
+
+    /// Et forslag og den opsætning, det er regnet ud fra.
+    pub fn plan(&self, id: &str, profile: &str) -> Res<(Plan, Settings)> {
+        let inst = self.instance(id)?;
+        let need = self.installer.required_java(&inst.mc)?;
+        let t = Target { mc: &inst.mc, fabric: inst.fabric(), memory_mb: inst.memory_mb, java: &inst.java };
+        Ok((optimize::plan(&t, &self.game_dir(id), profile, &self.hardware(), need)?, inst.settings()))
+    }
+
+    pub fn apply_plan(&self, id: &str, plan: &Plan, basis: &Settings, ids: &[String]) -> Res<()> {
+        self.exclusive(id, "Tager sikkerhedskopi", |inst| {
+            if inst.settings() != *basis { return Err("Instansen er ændret siden forslaget. Vælg profilen igen.".into()); }
+            let name = optimize::profile(&plan.profile).ok_or("Ukendt profil")?.name;
+            let snapshot = self.backup(&inst, &format!("Før profilen {name}"), true)?;
+            let step = self.step(id, Phase::Working, false);
+            let dir = self.game_dir(id);
+            let result = optimize::apply(inst.fabric(), &inst.mc, &dir, plan, ids, &|d, t| step("Henter mods", d, t)).and_then(|a: Applied| self.edit(id, |i| {
+                if a.fabric { i.loader = "fabric".into(); i.loader_version = None; }
+                if let Some(m) = a.memory_mb { i.memory_mb = m.min(self.max_mb); }
+                if a.auto_java { i.java = auto(); }
+                i.profile = Some(plan.profile.clone());
+                i.undo = Some(Undo { snapshot: snapshot.clone(), profile: name.into() });
+            }));
+            result.map_err(|e| match self.backups.restore(id, &dir, &snapshot, false, &inst.settings(), &[], &|_, _| {}) {
+                Ok(_) => format!("{e} Instansen er sat tilbage, som den var."),
+                Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"Før profilen {name}\" under Kopier."),
+            })
+        })
+    }
+
+    pub fn undo_plan(&self, id: &str) -> Res<()> {
+        self.exclusive(id, "Fortryder", |inst| { let u = inst.undo.clone().ok_or("Der er intet at fortryde")?; self.restore(&inst, &u.snapshot, false) })
+    }
+
+    /* ---------- Spil ---------- */
+
+    fn own_java(&self, inst: &Instance) -> Res<Option<Java>> {
+        if inst.java == "auto" { return Ok(None); }
+        self.hardware().javas.into_iter().find(|j| j.exe.to_string_lossy() == inst.java).map(Some).ok_or("Den valgte Java er ikke længere installeret. Vælg \"Automatisk\" under Opsætning.".into())
+    }
+
+    /// Henter det, der mangler, og starter spillet. Vender tilbage, når spillet er lukket.
+    pub fn play(&self, id: &str, repair: bool, world: Option<&str>) -> Res<()> {
+        let inst = self.instance(id)?;
+        let account = self.state().account.clone().ok_or(LOGIN_FIRST)?;
+        let cancel = self.begin(id, Phase::Installing, "Gør klar", "Instansen er allerede i gang")?;
+        self.state().logs.insert(id.into(), VecDeque::new());
+        let result = self.run(&inst, account, &cancel, repair, world);
+        self.end(id, result.err().filter(|_| !cancel.stopped()));
+        Ok(())
+    }
+
+    fn run(&self, inst: &Instance, account: Account, cancel: &Cancel, repair: bool, world: Option<&str>) -> Res<()> {
+        let id = &inst.id;
+        let user = auth::refresh(&account, cancel)?;
+        if user != account { self.save_account(Some(user.clone()))?; }
+        let dir = self.game_dir(id);
+        let loader = self.loader(inst)?;
+        let own_java = self.own_java(inst)?;
+        let world = world.filter(|w| list_worlds(&dir).iter().any(|x| x.folder == *w));
+        let step = self.step(id, Phase::Installing, false);
+        let prep = self.installer.prepare(PrepOptions { mc: &inst.mc, loader: loader.as_deref(), own_java, game_dir: &dir, cancel, full: repair, status: &step })?;
+        cancel.check()?;
+        // Loggen samles i en kø, så en meget snakkesalig mod ikke kan bremse brugerfladen.
+        let (tx, rx) = std::sync::mpsc::channel::<Line>();
+        let mut child = launch(&prep, &LaunchOptions { game_dir: &dir, account: Some(&user), memory_mb: inst.memory_mb, extra_jvm: &inst.jvm, world }, Arc::new(move |l| { let _ = tx.send(l); }))?;
+        self.edit(id, |i| i.last_played = Some(now_ms()))?;
+        self.set_status(id, Status { phase: Phase::Running, ..Default::default() });
+        let mut measured = Instant::now();
+        let code = loop {
+            let ended = child.try_wait().map_err(io)?;
+            let lines: Vec<Line> = rx.try_iter().collect();
+            if !lines.is_empty() {
+                let mut s = self.state();
+                let log = s.logs.entry(id.clone()).or_default();
+                log.extend(lines);
+                while log.len() > LOG_MAX { log.pop_front(); }
+                drop(s);
+                (self.wake)();
+            }
+            if let Some(st) = ended { break st.code(); }
+            if cancel.stopped() { let _ = child.kill(); }
+            if measured.elapsed() > Duration::from_secs(5) {
+                measured = Instant::now();
+                self.set_status(id, Status { phase: Phase::Running, used_mb: system::memory_of(child.id()), ..Default::default() });
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        match code { Some(0) => Ok(()), Some(c) => Err(format!("Minecraft lukkede med fejlkode {c}. Se loggen.")), None => Ok(()) }
+    }
+
+    pub fn stop(&self, id: &str) { if let Some(c) = self.state().active.get(id) { c.stop(); } }
+
+    /* ---------- Login ---------- */
+
+    fn save_account(&self, a: Option<Account>) -> Res<()> {
+        let file = self.root.join("account-native.json");
+        match &a {
+            // Hellere logge ind igen end at gemme nøgler i klartekst.
+            Some(a) => if let Some(data) = system::protect(&serde_json::to_vec(a).map_err(|e| e.to_string())?, false) { write_json(&file, &json!({ "data": B64.encode(data) }))?; },
+            None => if file.exists() { fs::remove_file(&file).map_err(io)?; },
+        }
+        self.state().account = a;
+        (self.wake)();
+        Ok(())
+    }
+
+    /// Starter login. `on_code` får koden, brugeren skal skrive hos Microsoft. Ok(false) betyder annulleret.
+    pub fn login(&self, on_code: impl FnOnce(String)) -> Res<bool> {
+        let cancel = Cancel::new();
+        if let Some(old) = self.state().login.replace(cancel.clone()) { old.stop(); }
+        let code = auth::start_login(CLIENT_ID)?;
+        if cancel.stopped() { return Ok(false); }
+        on_code(code.user.clone());
+        match auth::wait_for_login(CLIENT_ID, &code, &cancel) {
+            _ if cancel.stopped() => Ok(false),
+            Ok(a) => self.save_account(Some(a)).map(|_| true),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn cancel_login(&self) { if let Some(c) = self.state().login.take() { c.stop(); } }
+    pub fn logout(&self) -> Res<()> { self.save_account(None) }
+}
+
+struct Defer<F: Fn()>(F);
+impl<F: Fn()> Drop for Defer<F> { fn drop(&mut self) { (self.0)(); } }
+
+fn copy_dir(from: &Path, to: &Path) -> Res<()> {
+    fs::create_dir_all(to).map_err(io)?;
+    for e in fs::read_dir(from).into_iter().flatten() {
+        let e = e.map_err(io)?;
+        if e.file_type().map_err(io)?.is_dir() { copy_dir(&e.path(), &to.join(e.file_name()))?; } else { fs::copy(e.path(), to.join(e.file_name())).map_err(io)?; }
+    }
+    Ok(())
+}

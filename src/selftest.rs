@@ -1,0 +1,107 @@
+//! Går alle sider igennem på en maskine uden bruger og gemmer et billede af hver. Bygges kun med `--features selftest`.
+use crate::app::{App, Ask, Dialog, Planning, Tab};
+use eframe::egui::{self, *};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use stenhugger::engine::{Engine, Input, Phase, Status};
+use stenhugger::files::{new_id, now_ms, write_json};
+use stenhugger::launch::{Level, Line};
+use stenhugger::system::Hardware;
+
+/// En mappe med opdigtede instanser, så billederne ligner en rigtig brug.
+pub fn prepare_home() {
+    let home = std::env::temp_dir().join(format!("stenhugger-selvtest-{}", new_id()));
+    std::env::set_var("STENHUGGER_HOME", &home);
+    let e = Engine::new(home.clone(), Box::new(|| {})).unwrap();
+    let make = |name: &str, mc: &str, fabric, mb| e.create_instance(&Input { name: name.into(), mc: mc.into(), fabric, memory_mb: mb, ..Default::default() }).unwrap().id;
+    make("Gammel PvP", "1.8.9", false, 2048);
+    make("Et meget langt navn der ikke kan være her", "26.4.1", true, 2048);
+    let a = make("Overlevelse", "1.21.11", true, 4096);
+    let dir = e.game_dir(&a);
+    for f in ["sodium", "lithium", "iris", "zoomer"] {
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join("mods").join(format!("{f}.jar"))).unwrap());
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, json!({ "id": f, "name": f, "version": "1.2.3+mc1.21.11" }).to_string().as_bytes()).unwrap();
+        z.finish().unwrap();
+    }
+    for (i, w) in ["Hjemmebasen", "Kreativ", "Øen mod nord"].iter().enumerate() {
+        let d = dir.join("saves").join(w);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("level.dat"), b"x").unwrap();
+        if i == 0 { std::fs::write(d.join("icon.png"), include_bytes!("../assets/icon.png")).unwrap(); }
+    }
+    std::fs::write(dir.join("options.txt"), "renderDistance:32\nmaxFps:120\nenableVsync:true\nparticles:2\nentityShadows:true\nbiomeBlendRadius:2\nsimulationDistance:12\n").unwrap();
+    e.create_backup(&a).unwrap();
+    e.toggle_mod(&a, "zoomer.jar", false).unwrap();
+    let mut list = stenhugger::files::read_json(&home.join("instances.json")).unwrap();
+    list[2]["lastPlayed"] = now_ms().into();
+    list[2]["loaderVersion"] = "0.18.4".into();
+    list[2]["profile"] = "balanced".into();
+    list[2]["undo"] = json!({ "snapshot": "x", "profile": "Balanceret" });
+    write_json(&home.join("instances.json"), &list).unwrap();
+}
+
+type Action = Box<dyn Fn(&mut App)>;
+type Ready = Box<dyn Fn(&App) -> bool>;
+
+pub struct Script { dir: PathBuf, steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)>, at: usize, since: Option<Instant>, asked: bool, settled: u32 }
+
+impl Script {
+    pub fn new(dir: PathBuf) -> Self {
+        let tab = |t: Tab| -> Action { Box::new(move |a| { a.dialog = None; a.show_tab(t); }) };
+        let id = |a: &App| a.selected.clone().unwrap();
+        let now: fn() -> Ready = || Box::new(|a| a.facts.is_some() && !a.versions.is_empty());
+        let steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)> = vec![
+            ("1-overblik", None, Box::new(|a| a.eng.fake_hardware(Hardware { cpu: "AMD Ryzen 7 5700X".into(), threads: 16, ram_mb: 16309, os: "Windows 11 Pro".into(), gpu: "NVIDIA GeForce RTX 4060".into(), vram_mb: 8188, javas: vec![] })), now()),
+            ("2-mods", None, tab(Tab::Mods), Box::new(|a| a.mods.is_some())),
+            ("3-ydelse", None, tab(Tab::Perf), now()),
+            ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
+            ("4-kopier", None, tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
+            ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
+            ("5-opsaetning", None, tab(Tab::Setup), now()),
+            ("6-log", None, Box::new(move |a| {
+                a.dialog = None;
+                let i = id(a);
+                a.eng.set_status(&i, Status { phase: Phase::Installing, label: "Henter lyde og sprog".into(), done: 212 << 20, total: 1410 << 20, ..Default::default() });
+                let l = |level, text: &str| Line { level, text: text.into() };
+                a.eng.state().logs.insert(i, [l(Level::Info, "22:10:01  Loading Minecraft 1.21.11 with Fabric Loader 0.18.4"), l(Level::Warn, "22:10:02  Mod har ingen signatur"), l(Level::Error, "22:10:03  Kunne ikke læse filen\n  at net.minecraft.x")].into());
+                a.show_tab(Tab::Log);
+            }), now()),
+            ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
+            ("8-velkomst-lille", Some([820.0, 560.0]), Box::new(|a| a.open_welcome()), Box::new(|a| matches!(a.welcome.offers, Some(Ok(_))))),
+            ("8-velkomst", Some([1120.0, 740.0]), Box::new(|_| {}), now()),
+            ("9-ny", None, Box::new(|a| a.dialog = Some(Dialog::Create { name: String::new(), mc: "1.21.11".into(), fabric: true, all: false, error: String::new() })), now()),
+            ("9-login", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: Some("ABCD1234".into()), busy: false, error: String::new() })), now()),
+        ];
+        std::fs::create_dir_all(&dir).unwrap();
+        Script { dir, steps, at: 0, since: None, asked: false, settled: 0 }
+    }
+
+    pub fn step(&mut self, app: &mut App, ctx: &Context) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+        let Some((name, size, action, ready)) = self.steps.get(self.at) else { return };
+        let Some(since) = self.since else {
+            if let Some(s) = size { ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(s[0], s[1]))); }
+            action(app);
+            self.since = Some(Instant::now());
+            return;
+        };
+        if self.asked {
+            let shot = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+            if let Some(img) = shot {
+                let px: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+                image::save_buffer(self.dir.join(format!("{name}.png")), &px, img.size[0] as u32, img.size[1] as u32, image::ColorType::Rgb8).unwrap();
+                println!("{name}: {}x{}", img.size[0], img.size[1]);
+                (self.at, self.since, self.asked, self.settled) = (self.at + 1, None, false, 0);
+                if self.at == self.steps.len() { println!("faerdig"); std::process::exit(0); }
+            }
+        } else if ready(app) || since.elapsed() > Duration::from_secs(40) {
+            if !ready(app) && self.settled == 0 { println!("{name}: blev ikke klar"); }
+            self.settled += 1;
+            if self.settled > 12 { self.asked = true; ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default())); }
+        }
+    }
+
+}

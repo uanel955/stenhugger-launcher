@@ -1,0 +1,45 @@
+[package]
+name = "stenhugger"
+version = "0.2.0"
+edition = "2021"
+description = "En lille Minecraft-launcher med adskilte instanser"
+
+[features]
+# Selvtest og skærmbilleder til GitHub. Er ikke med i den udgave, man bruger.
+selftest = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "2.10", features = ["json"] }
+sha1 = "0.10"
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+open = "5"
+trash = "5"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11"] }
+wgpu = "24"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+[profile.dev]
+opt-level = 1
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
