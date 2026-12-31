@@ -34,8 +34,10 @@ for p in sorted((packages[i] for i in used), key=lambda p: (p['name'], p['versio
     elif not own: missing.append(f'{name} ({lic}) {p["repository"]}')
 texts['apache'][0] = apache
 
-out = ['Stenhugger bruger open source-programmer fra andre. Her er deres licenser.', 'Rusts standardbibliotek er også med, under MIT eller Apache License 2.0. Copyright The Rust Project Developers.']
+out = ['Stenhugger. Copyright (C) 2026 uanel955. Fri software under GNU General Public License version 3, uden nogen garanti.\nKildekoden: https://github.com/uanel955/stenhugger-launcher\nLicensen står nederst.',
+    'Stenhugger bruger open source-programmer fra andre. Her er deres licenser.', 'Rusts standardbibliotek er også med, under MIT eller Apache License 2.0. Copyright The Rust Project Developers.']
 if missing: out.append('Uden egen licenstekst i pakken:\n' + '\n'.join(missing))
 for text, names in sorted(texts.values(), key=lambda t: t[1][0]): out.append('=' * 78 + '\n' + ', '.join(dict.fromkeys(names)) + '\n' + '=' * 78 + '\n\n' + text)
+out.append('=' * 78 + '\nStenhugger\n' + '=' * 78 + '\n\n' + (root / 'LICENSE').read_text('utf8').strip())
 (root / 'assets' / 'licenser.txt').write_text('\n\n'.join(out) + '\n', 'utf8')
 print(len(used), 'pakker,', len(texts), 'tekster. Uden tekst:', missing)
