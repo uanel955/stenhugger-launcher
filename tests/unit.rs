@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use stenhugger::backup::{Backups, Make, Settings};
 use stenhugger::files::*;
 use stenhugger::version::*;
-use stenhugger::{catalog, content, engine, features, folders, install, launch, names, optimize, system};
+use stenhugger::{catalog, content, engine, folders, install, launch, names, optimize, system};
 
 struct Tmp(PathBuf);
 impl Tmp { fn new() -> Self { let p = std::env::temp_dir().join(format!("sh-{}", new_id())); fs::create_dir_all(&p).unwrap(); Tmp(p) } }
@@ -61,7 +61,7 @@ fn aldrig_demo_og_aldrig_uden_konto() {
     let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
     let i = e.create_instance(&engine::Input { name: " Test ".into(), mc: "1.21.11".into(), ..Default::default() }).unwrap();
     assert_eq!(i.name, "Test");
-    assert_eq!(e.play(&i.id, false, None).unwrap_err(), engine::LOGIN_FIRST);
+    assert_eq!(e.play(&i.id, false).unwrap_err(), engine::LOGIN_FIRST);
     let prep = install::Prep { version: v, java: "findes-ikke".into(), natives: "n".into(), game_assets: "a".into(), assets: "a".into(), libraries: "l".into(), log_arg: None, classpath: vec![] };
     let tom = stenhugger::auth::Account { name: "X".into(), uuid: "1".into(), ..Default::default() };
     for account in [None, Some(&tom)] {
@@ -100,21 +100,6 @@ fn zip_aldrig_uden_for_mappen() {
 }
 
 #[test]
-fn nbt() {
-    let s = |x: &str| { let mut b = (x.len() as u16).to_be_bytes().to_vec(); b.extend(x.as_bytes()); b };
-    let mut n = vec![10]; n.extend(s("")); n.push(10); n.extend(s("Data"));
-    n.push(11); n.extend(s("ints")); n.extend([0, 0, 0, 1, 9, 9, 9, 9]);
-    n.push(8); n.extend(s("LevelName")); n.extend(s("Min ø"));
-    n.push(4); n.extend(s("LastPlayed")); n.extend(1760000000000i64.to_be_bytes()); n.extend([0, 0]);
-    let mut gz = flate2::write::GzEncoder::new(vec![], Default::default());
-    gz.write_all(&n).unwrap();
-    let v = content::parse_nbt(&gz.finish().unwrap()).unwrap();
-    assert_eq!(v["Data"]["LevelName"], "Min ø");
-    assert_eq!(v["Data"]["LastPlayed"], 1760000000000i64);
-    for cut in 0..n.len() { content::parse_nbt(&n[..cut]); } // en halv fil må ikke vælte noget
-}
-
-#[test]
 fn options_kun_kendte_linjer() {
     let c = [("maxFps".to_string(), "260".to_string()), ("findesIkke".into(), "1".into())];
     assert_eq!(content::edit_options("version:1\r\nmaxFps:120\r\nx:a:b\r\n", &c), "version:1\r\nmaxFps:260\r\nx:a:b\r\n");
@@ -123,7 +108,7 @@ fn options_kun_kendte_linjer() {
 #[test]
 fn hukommelse() {
     let r = optimize::recommend_memory;
-    assert_eq!([r("balanced", 16309, 5), r("balanced", 16309, 60), r("massive", 16309, 5), r("fps", 4096, 0)], [4096, 6144, 7680, 2048]);
+    assert_eq!([r("", 16309, 5), r("", 16309, 60), r("quality", 16309, 5), r("fps", 4096, 0)], [4096, 6144, 6144, 2048]);
     assert_eq!([optimize::gb(4096), optimize::gb(7680)], ["4 GB", "7,5 GB"]);
 }
 
@@ -180,16 +165,19 @@ fn mange_filer_med_samme_indhold() {
 }
 
 #[test]
-fn velkomst_skriver_kun_egne_indstillinger() {
-    let ids = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+fn founder_overskriver_ikke_egne_indstillinger() {
     let t = Tmp::new();
-    features::write_settings(&t.0, &ids(&["fps", "fullbright", "sprint"])).unwrap();
-    assert_eq!(fs::read_dir(t.0.join("config/huds")).unwrap().count(), 1);
+    optimize::first_look(&t.0, true, true).unwrap();
+    assert_eq!(fs::read_dir(t.0.join("config/huds")).unwrap().count(), 2);
     assert!(read_json(&t.0.join("config/huds/1000-fps.json")).unwrap()["hudClass"].as_str().unwrap().ends_with(".FpsHud"));
     assert_eq!(read_json(&t.0.join("config/gammautils.json")).unwrap()["gamma"]["value"], 15);
-    assert_eq!(get(&t.0, "options.txt").unwrap(), "toggleSprint:true\n");
+    write_json(&t.0.join("config/gammautils.json"), &json!({ "mine": 1 })).unwrap();
+    fs::remove_file(t.0.join("config/huds/1001-cps.json")).unwrap();
+    optimize::first_look(&t.0, true, true).unwrap();
+    assert_eq!(read_json(&t.0.join("config/gammautils.json")).unwrap()["mine"], 1);
+    assert!(!t.0.join("config/huds/1001-cps.json").exists());
     let bare = Tmp::new();
-    features::write_settings(&bare.0, &ids(&["zoom"])).unwrap();
+    optimize::first_look(&bare.0, false, false).unwrap();
     assert_eq!(fs::read_dir(&bare.0).unwrap().count(), 0);
 }
 
@@ -420,15 +408,3 @@ fn terningens_navne() {
     assert!((0..100).all(|_| (1..=6).contains(&names::die())));
 }
 
-/// Uden mods skal der ikke bruges net, og en annulleret instans efterlader hverken mappe eller plads på listen.
-#[test]
-fn ny_instans_uden_mods_og_annulleret() {
-    let t = Tmp::new();
-    let e = start(&t);
-    let i = e.create_starter("Tom", "1.21.11", &[], &[], &Cancel::new(), &quiet).unwrap();
-    assert!(!i.fabric() && e.game_dir(&i.id).ends_with("Tom"));
-    let stop = Cancel::new();
-    stop.stop();
-    assert_eq!(e.create_starter("Væk", "1.21.11", &[], &[], &stop, &quiet).unwrap_err(), ABORTED);
-    assert_eq!((e.state().instances.len(), t.0.join("instances/Væk").exists()), (1, false));
-}

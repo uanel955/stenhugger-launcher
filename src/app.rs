@@ -4,16 +4,15 @@ use eframe::egui::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use stenhugger::backup::{Settings, Summary};
 use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
 use stenhugger::content::Mod;
 use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning};
-use stenhugger::features::{self, Offer, ON_SCREEN};
-use stenhugger::files::{Cancel, Res, ABORTED};
+use stenhugger::files::Res;
 use stenhugger::launch::Level;
-use stenhugger::optimize::{gb, recommend_memory, Plan, PROFILES};
+use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
@@ -24,10 +23,10 @@ pub use wizard::{Stage, Welcome};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab { Overview, Mods, Perf, Backups, Log }
-pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Ydelse"), (Tab::Backups, "Kopier"), (Tab::Log, "Log")];
+pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Presets"), (Tab::Backups, "Kopier"), (Tab::Log, "Log")];
 const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Skærmbilleder", "screenshots"), ("Ressourcepakker", "resourcepacks"), ("Shaders", "shaderpacks"), ("Config", "config")];
 
-pub enum Ask { Delete, Export, Restore(Summary), DeleteBackup(Summary) }
+pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary) }
 
 pub enum Dialog {
     Add { plan: Adding, basis: Settings },
@@ -97,6 +96,7 @@ pub struct App {
     pub mods: Option<Vec<Mod>>,
     pub snaps: Option<Vec<Summary>>,
     pub planning: Planning,
+    pub fabric_versions: Option<HashSet<String>>,
     pub updates: Updates,
     pub finder: Option<Finder>,
     /// Kopien fra før den seneste ændring af mods, og hvad der blev gjort.
@@ -109,11 +109,8 @@ pub struct App {
     pub versions: Vec<(String, bool)>,
     versions_error: String,
     pub welcome: Welcome,
-    /// Nye instanser, der bliver hentet eller ryddet op efter.
-    creating: usize,
     pub dialog: Option<Dialog>,
     blocks: HashMap<String, TextureHandle>,
-    icons: HashMap<String, TextureHandle>,
     phases: HashMap<String, Phase>,
     #[cfg(feature = "selftest")]
     pub selftest: Option<crate::selftest::Script>,
@@ -130,8 +127,8 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
-            form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), creating: 0, dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
             #[cfg(feature = "selftest")]
@@ -161,6 +158,7 @@ impl App {
     fn status(&self, id: &str) -> Status { self.eng.state().status(id) }
 
     fn load_versions(&mut self) {
+        self.job(|e| e.fabric_versions(), |a, r| if let Ok(v) = r { a.fabric_versions = Some(v); });
         self.job(|e| e.versions(), |a, r| match r {
             Ok(v) => { a.versions = v; a.versions_error.clear(); if a.welcome.mc.is_empty() { a.welcome.mc = a.newest(); } }
             Err(e) => a.versions_error = format!("Versionslisten kunne ikke hentes. {e}"),
@@ -169,7 +167,6 @@ impl App {
     fn newest(&self) -> String { self.versions.iter().find(|v| v.1).map(|v| v.0.clone()).unwrap_or_default() }
 
     pub fn select(&mut self, id: &str) {
-        if self.welcome.making { return; }
         self.welcome.open = false;
         if !self.is(id) { self.notice.clear(); self.planning = Planning::None; self.facts = None; self.mods = None; self.snaps = None; self.updates = Updates::None; self.finder = None; self.undo = None; self.marked.clear(); self.anchor = None; }
         self.selected = Some(id.into());
@@ -237,13 +234,13 @@ impl App {
 
     fn logged_in(&self) -> bool { self.eng.state().account.is_some() }
 
-    fn play(&mut self, repair: bool, world: Option<String>) {
+    fn play(&mut self, repair: bool) {
         if !self.logged_in() { self.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() }); return; }
         let Some(id) = self.selected.clone() else { return };
         self.notice.clear();
         self.undo = None; // spillet skriver selv i config og indstillinger
         let me = id.clone();
-        self.job(move |e| e.play(&id, repair, world.as_deref()), move |a, r| if let Err(e) = r { a.eng.set_error(&me, Some(e)) });
+        self.job(move |e| e.play(&id, repair), move |a, r| if let Err(e) = r { a.eng.set_error(&me, Some(e)) });
     }
 
     fn load_plan(&mut self, profile: &str) {
@@ -300,7 +297,7 @@ impl App {
             if r.clicked() { self.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() }); }
         });
         TopBottomPanel::bottom("ny").frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 12))).show_separator_line(false).show_inside(ui, |ui| {
-            if sized_button(ui, "Ny instans", Look::Plain, !self.welcome.making, SIZE, vec2(ui.available_width(), 0.0)).clicked() { self.open_welcome(); }
+            if sized_button(ui, "Ny instans", Look::Plain, true, SIZE, vec2(ui.available_width(), 0.0)).clicked() { self.open_welcome(); }
         });
         CentralPanel::default().frame(Frame::new().fill(PANEL)).show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -323,12 +320,12 @@ impl App {
     fn instance_menu(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         ui.set_min_width(190.0);
         if ui.button(if i.favorite { "Fjern fra favoritter" } else { "Gør til favorit" }).clicked() { ui.close_menu(); self.toggle_favorite(i); }
-        if ui.add_enabled(idle && !self.welcome.making, Button::new("Omdøb...")).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
+        if ui.add_enabled(idle, Button::new("Omdøb...")).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
             ui.close_menu();
             self.select(&i.id);
             if self.is(&i.id) { self.dialog = Some(Dialog::Rename { name: i.name.clone(), error: String::new(), focus: true }); }
         }
-        if ui.add_enabled(idle && !self.welcome.making, Button::new(RichText::new("Slet instans...").color(RED))).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
+        if ui.add_enabled(idle, Button::new(RichText::new("Slet instans...").color(RED))).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
             ui.close_menu();
             self.select(&i.id);
             // Dialogen sletter den valgte instans, så det skal være den her.
@@ -360,7 +357,7 @@ impl App {
         let size = vec2(136.0, 42.0);
         let spot = Rect::from_min_size(pos2(rect.right() - 24.0 - size.x, rect.center().y - size.y / 2.0), size);
         let r = ui.allocate_new_ui(UiBuilder::new().max_rect(spot), |ui| sized_button(ui, text, look, s.phase != Phase::Working, 17.0, size)).inner;
-        if r.clicked() { if s.phase == Phase::Idle { self.play(false, None); } else { self.eng.stop(&i.id); } }
+        if r.clicked() { if s.phase == Phase::Idle { self.play(false); } else { self.eng.stop(&i.id); } }
 
         let step = match s.phase {
             _ if !s.label.is_empty() => s.label.clone(),
@@ -412,7 +409,7 @@ impl App {
                     ("Mods", f.map_or("...".into(), more)),
                     ("Java", f.map_or("...".into(), |o| o.java.clone())),
                     ("Hukommelse", format!("{bar}op til {}", gb(i.memory_mb))),
-                    ("Profil", PROFILES.iter().find(|p| Some(p.id) == i.profile.as_deref()).map_or("ingen valgt", |p| p.name).into()),
+                    ("Preset", preset(i).unwrap_or("intet").into()),
                     ("Maskine", hw.as_ref().map_or("...".into(), |h| format!("{}, {}", h.cpu, h.gpu.replace("NVIDIA GeForce ", "")))),
                 ] {
                     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 20.5), Sense::hover());
@@ -450,32 +447,7 @@ impl App {
     fn overview(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         self.facts_table(ui, i);
         self.manage(ui, i, idle);
-        ui.add_space(16.0);
-        heading(ui, "Seneste verdener", INK);
         let facts = self.facts.clone().unwrap_or_default();
-        if facts.worlds.is_empty() { hint(ui, if self.facts.is_some() { "Dine verdener dukker op her, når du har spillet." } else { "Læser..." }); }
-        let mut start = None;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for w in &facts.worlds {
-                let (rect, r) = hit(ui, vec2(ui.available_width(), 35.0), &w.world.name, None);
-                if r.hovered() { ui.painter().rect_filled(rect, 0.0, LIFT); }
-                hline(ui, rect);
-                let pic = Rect::from_min_size(rect.min + vec2(6.0, 5.5), vec2(24.0, 24.0));
-                match self.world_icon(&w.instance, &w.world) {
-                    Some(t) => { ui.painter().image(t, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-                    None => { ui.painter().rect_filled(pic, 0.0, LINE); }
-                }
-                let when = ago(w.world.played);
-                let (left, free) = (pic.right() + 14.0, rect.right() - pic.right() - 14.0 - 180.0);
-                let cell = |x: f32, width: f32| Rect::from_min_size(pos2(x, rect.top()), vec2(width - 14.0, rect.height()));
-                line(ui, cell(left, free * 0.58), &w.world.name, bold_font(SIZE), INK);
-                line(ui, cell(left + free * 0.58, free * 0.42), &w.instance_name, font(SIZE), DIM);
-                line(ui, cell(rect.right() - 180.0, 188.0), &when, font(SIZE), DIM);
-                if r.on_hover_text(if self.logged_in() { format!("Spil {}", w.world.name) } else { "Log ind for at åbne verdenen direkte".into() }).clicked() { start = Some((w.instance.clone(), w.world.folder.clone())); }
-            }
-        });
-        if let Some((id, folder)) = start { self.select(&id); if self.status(&id).phase == Phase::Idle { self.play(false, Some(folder)); } }
         // Kun det, der kræver noget af dig.
         let bad: Vec<_> = facts.health.iter().filter(|(ok, _)| !ok).collect();
         if !bad.is_empty() {
@@ -487,16 +459,6 @@ impl App {
         ui.add(Label::new(RichText::new(DISCLAIMER).size(12.5).color(DIM)).wrap());
     }
 
-    fn world_icon(&mut self, inst: &str, w: &stenhugger::content::World) -> Option<TextureId> {
-        let key = format!("{inst}/{}/{}", w.folder, w.played);
-        if let Some(t) = self.icons.get(&key) { return Some(t.id()); }
-        let img = image::load_from_memory(w.icon.as_ref()?).ok()?.to_rgba8();
-        let t = self.ctx.load_texture(&key, ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img), TextureOptions::NEAREST);
-        let id = t.id();
-        self.icons.insert(key, t);
-        Some(id)
-    }
-
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         if self.finder.is_some() { self.find_page(ui, i, idle); return; }
         let names: Vec<String> = self.mods.iter().flatten().map(|m| m.file.clone()).collect();
@@ -506,7 +468,7 @@ impl App {
         self.updates_list(ui, i, idle);
         let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
         if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under Find mods, så skifter den til Fabric."); }
-        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller lad fanen Ydelse foreslå nogle."); }
+        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller vælg et preset under Presets."); }
         ui.spacing_mut().item_spacing.y = 0.0;
         for m in &mods {
             row(ui, 40.0, |ui, rect| {
@@ -725,43 +687,53 @@ impl App {
     }
 
     fn perf_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        let chosen = match &self.planning { Planning::Loading(p) => Some(p.clone()), Planning::Ready { plan, .. } => Some(plan.profile.clone()), Planning::None => i.profile.clone() };
-        let columns = if ui.available_width() > 700.0 { 4 } else { 2 };
+        let open = match &self.planning { Planning::Loading(p) => Some(p.clone()), Planning::Ready { plan, .. } => Some(plan.profile.clone()), Planning::None => None };
+        let active = i.profile.as_deref().filter(|_| preset(i).is_some());
+        let shown = open.as_deref().or(active);
+        let columns = 2;
         let width = (ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32;
+        // "Intet preset" står først, så der altid er en vej ud.
+        let cards: Vec<(Option<&'static str>, &str, &str)> = [(None, "Intet preset", "Du bestemmer selv det hele.")].into_iter().chain(PROFILES.iter().map(|p| (Some(p.id), p.name, p.about))).collect();
         let mut pick = None;
-        for part in PROFILES.chunks(columns) {
-            ui.horizontal(|ui| for p in part {
-                let on = chosen.as_deref() == Some(p.id);
-                let (rect, r) = hit(ui, vec2(width, 80.0), p.name, Some(on));
-                ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() { HOVER } else { LIFT }, Stroke::new(1.0_f32, if on { COPPER } else { LINE }), StrokeKind::Inside);
-                let at = Rect::from_min_size(rect.min + vec2(12.0, 8.0), vec2(width - 24.0, 18.0));
-                let w = line(ui, at, if on { "(*) " } else { "( ) " }, bold_font(SIZE), if on { COPPER } else { DIM });
-                line(ui, Rect::from_min_max(at.min + vec2(w, 0.0), at.max), p.name, bold_font(SIZE), INK);
-                let g = ui.painter().layout(p.about.into(), font(13.0), DIM, width - 24.0);
-                ui.painter().galley(at.left_bottom() + vec2(0.0, 3.0), g, DIM);
-                if r.clicked() { pick = Some(p.id); }
+        for part in cards.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (id, name, about) in part {
+                    let title = if id.is_some() && *id == active { format!("{name} (til)") } else { name.to_string() };
+                    if card(ui, vec2(width, 58.0), *id == shown, &title, about, true).clicked() { pick = Some(*id); }
+                }
             });
         }
-        if let Some(p) = pick { self.load_plan(p); }
-        if let Some(u) = &i.undo {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Profilen {} er anvendt.", u.profile)).color(PATINA));
-                if button(ui, "Fortryd", Look::Plain, idle).on_hover_text("Mods, config og indstillinger bliver som før. Verdener røres ikke.").clicked() { self.act(|e, id| e.undo_plan(id).map(|_| "Profilen er fortrudt.".into())); }
-            });
+        match pick {
+            // Et tryk mere på det åbne lukker det igen.
+            Some(Some(p)) if open.as_deref() == Some(p) => self.planning = Planning::None,
+            Some(Some(p)) => self.load_plan(p),
+            Some(None) => { self.planning = Planning::None; if active.is_some() && idle { self.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); } }
+            None => {}
         }
         ui.add_space(4.0);
-        let mut go = None;
+        let (mut go, mut shut) = (None, false);
         match &mut self.planning {
-            Planning::None => hint(ui, "Vælg en profil for at se forslagene. Intet ændres, før du siger til."),
-            Planning::Loading(_) => hint(ui, "Finder forslag til din maskine..."),
+            Planning::None => match preset(i) {
+                Some(name) => { ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{name} er slået til.")).color(PATINA));
+                    if button(ui, "Slå fra", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }
+                }); }
+                None => hint(ui, "Tryk på et preset for at se, hvad der er i det. Intet ændres, før du siger til."),
+            },
+            Planning::Loading(_) => hint(ui, "Ser, hvad der er i presettet..."),
             Planning::Ready { plan, basis, picked } => {
                 hint(ui, &plan.note);
-                for experimental in [false, true] {
-                    if !plan.changes.iter().any(|c| c.experimental == experimental) { continue; }
+                let groups: [(&str, Color32, fn(&Change) -> bool); 3] = [
+                    ("Mods", INK, |c| !c.experimental && matches!(c.kind, Kind::Mod | Kind::Loader)),
+                    ("Indstillinger", INK, |c| !c.experimental && !matches!(c.kind, Kind::Mod | Kind::Loader)),
+                    ("Eksperimentelt, kan give nedbrud", AMBER, |c| c.experimental),
+                ];
+                for (title, color, belongs) in groups {
+                    if !plan.changes.iter().any(belongs) { continue; }
                     ui.add_space(4.0);
-                    if experimental { heading(ui, "Eksperimentelt", AMBER); hint(ui, "Kan give fejl eller nedbrud. Vælg det kun, hvis du vil prøve dig frem."); } else { heading(ui, "Anbefalet", INK); }
-                    ui.scope(|ui| { ui.spacing_mut().item_spacing.y = 0.0; for c in plan.changes.iter().filter(|c| c.experimental == experimental) {
+                    heading(ui, title, color);
+                    ui.scope(|ui| { ui.spacing_mut().item_spacing.y = 0.0; for c in plan.changes.iter().filter(|c| belongs(c)) {
                         let mut on = picked.contains(&c.id);
                         let to = if c.from == "Ikke installeret" { c.to.clone() } else if c.details.is_empty() { format!("{} → {}", c.from, c.to) } else { format!("{} linjer", c.details.len()) };
                         let why = if c.details.is_empty() { c.why.clone() } else { format!("{} {}.", c.why, c.details.join(", ")) };
@@ -774,19 +746,21 @@ impl App {
                     } });
                 }
                 ui.add_space(6.0);
-                let mut rest = vec![];
-                if !plan.in_place.is_empty() { rest.push(format!("Allerede på plads: {}.", plan.in_place.join(", "))); }
-                if !plan.unavailable.is_empty() { rest.push(format!("Findes ikke til Minecraft {} endnu: {}.", i.mc, plan.unavailable.join(", "))); }
-                hint(ui, &rest.join(" "));
+                if !plan.in_place.is_empty() { hint(ui, &format!("Har du allerede: {}.", plan.in_place.join(", "))); }
+                if !plan.unavailable.is_empty() { hint(ui, &format!("Findes ikke til Minecraft {} endnu: {}.", i.mc, plan.unavailable.join(", "))); }
+                if let Some(old) = preset(i).filter(|_| active != Some(plan.profile.as_str())) { hint(ui, &format!("Lægges oven i {old}. Slå {old} fra først, hvis du kun vil have det nye.")); }
                 ui.horizontal(|ui| {
                     let n = picked.len();
-                    let text = match n { 0 => "Ingen ændringer valgt".into(), 1 => "Anvend 1 ændring".into(), n => format!("Anvend {n} ændringer") };
-                    if button(ui, &text, Look::Accent, n > 0 && idle).clicked() { go = Some((plan.clone(), basis.clone(), picked.iter().cloned().collect::<Vec<_>>())); }
-                    ui.label(dim("Der tages en sikkerhedskopi først."));
+                    let new = active != Some(plan.profile.as_str());
+                    let text = match n { 0 => if new { "Slå til" } else { "Intet valgt" }.into(), 1 => "Slå til (1 ændring)".into(), n => format!("Slå til ({n} ændringer)") };
+                    if button(ui, &text, Look::Accent, (n > 0 || new) && idle).clicked() { go = Some((plan.clone(), basis.clone(), picked.iter().cloned().collect::<Vec<_>>())); }
+                    shut = button(ui, "Luk", Look::Plain, true).clicked();
+                    if active == Some(plan.profile.as_str()) && button(ui, "Slå fra", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }
                 });
             }
         }
-        if let Some((plan, basis, ids)) = go { self.act(move |e, id| e.apply_plan(id, &plan, &basis, &ids).map(|_| "Ændringerne er udført. Du kan fortryde dem under Ydelse.".into())); }
+        if shut { self.planning = Planning::None; }
+        if let Some((plan, basis, ids)) = go { self.act(move |e, id| e.apply_plan(id, &plan, &basis, &ids).map(|_| "Presettet er slået til. Du kan slå det fra igen her.".into())); }
         self.memory(ui, i, idle);
     }
 
@@ -838,13 +812,13 @@ impl App {
                 });
             });
             field(ui, "Ekstra Java-argumenter", &mut self.form.jvm, "Tomt bruger Minecrafts egne", width);
-            // Kun Java herfra; hukommelsen gemmes under Ydelse.
+            // Kun Java herfra; hukommelsen gemmes under Presets.
             let next = Tuning { memory_mb: i.memory_mb, ..self.form.clone() };
             if button(ui, "Gem ændringer", Look::Accent, idle && next != tuning(i)).clicked() { self.act(move |e, id| e.tune_instance(id, &next)); }
             ui.add_space(4.0);
             ui.allocate_ui(vec2(width, 28.0), |ui| ui.horizontal(|ui| {
                 if button(ui, "Eksportér", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Export, check: false }); }
-                if button(ui, "Reparér filer", Look::Plain, idle).clicked() { self.play(true, None); }
+                if button(ui, "Reparér filer", Look::Plain, idle).clicked() { self.play(true); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Slet instans", Look::Danger, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Delete, check: false }); });
             }));
             ui.horizontal_wrapped(|ui| {
@@ -854,7 +828,7 @@ impl App {
         }
     }
 
-    /// Nederst på Ydelse.
+    /// Nederst på Presets.
     fn memory(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         ui.add_space(14.0);
         heading(ui, "Hukommelse", INK);
@@ -868,7 +842,7 @@ impl App {
             ui.spacing_mut().slider_width = width;
             ui.add(Slider::new(&mut self.form.memory_mb, 1024..=self.eng.max_mb).step_by(512.0).show_value(false).trailing_fill(true));
         });
-        let best = hw.as_ref().zip(self.facts.as_ref()).map(|(h, f)| recommend_memory(i.profile.as_deref().unwrap_or("balanced"), h.ram_mb, f.mods));
+        let best = hw.as_ref().zip(self.facts.as_ref()).map(|(h, f)| recommend_memory(i.profile.as_deref().unwrap_or(""), h.ram_mb, f.mods));
         if let Some(b) = best { hint(ui, &format!("Anbefalet til denne instans: {}. Mere end det gør sjældent spillet hurtigere.", gb(b))); }
         ui.horizontal(|ui| {
             let next = Tuning { memory_mb: self.form.memory_mb, ..tuning(i) };
@@ -923,7 +897,7 @@ impl App {
             Dialog::Rename { .. } => format!("Omdøb {}", inst.as_ref().map_or("", |i| &i.name)),
             Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
-            Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into() },
+            Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into(), Ask::PresetOff => format!("Slå {} fra?", inst.as_ref().and_then(preset).unwrap_or("presettet")) },
         };
         let modal = Modal::new(Id::new("dialog")).backdrop_color(Color32::from_rgba_unmultiplied(12, 14, 17, 178)).frame(Frame::new().fill(PAPER).stroke(Stroke::new(1.0_f32, LINE))).show(ctx, |ui| {
             ui.set_width(478.0);
@@ -984,6 +958,9 @@ impl App {
                     Dialog::Ask { what, check: on } => {
                         let (text, yes, look, extra) = match what {
                             Ask::Delete => ("Verdener og mods flyttes til papirkurven, så du kan hente dem tilbage derfra. Instansens sikkerhedskopier slettes for altid.".into(), "Slet instans", Look::Danger, None),
+                            Ask::PresetOff => (if inst.as_ref().is_some_and(|i| i.undo.is_some()) {
+                                "Mods, config og indstillinger bliver, som de var før presettet. Mods, du selv har tilføjet siden, forsvinder også. Dine verdener røres ikke, og det nuværende gemmes først som en kopi under Kopier."
+                            } else { "Kopien fra før presettet er væk, så dets mods bliver liggende. Du kan fjerne dem under Mods." }.into(), "Slå fra", Look::Primary, None),
                             Ask::Export => ("Pakken (.mrpack) kan åbnes i blandt andet Prism Launcher og Modrinth App. Config-filer følger med, så tjek dem for private oplysninger, før du deler.".into(), "Vælg placering", Look::Primary, Some("Tag verdener med")),
                             Ask::DeleteBackup(b) => (format!("Kopien fra {} kan ikke hentes tilbage.", ago(b.at)), "Slet kopi", Look::Danger, None),
                             Ask::Restore(b) => {
@@ -1009,6 +986,7 @@ impl App {
     fn confirmed(&mut self, what: Ask, on: bool) {
         match what {
             Ask::DeleteBackup(b) => self.act(move |e, id| e.delete_backup(id, &b.id).map(|_| String::new())),
+            Ask::PresetOff => self.act(|e, id| e.undo_plan(id).map(|_| "Presettet er slået fra.".into())),
             Ask::Restore(b) => self.act(move |e, id| e.restore_backup(id, &b.id, on).map(|_| "Kopien er gendannet.".into())),
             Ask::Export => {
                 let name: String = self.current().map(|i| i.name).unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || " ._-".contains(*c)).collect();
@@ -1038,6 +1016,9 @@ impl App {
         if ended { self.refresh(); }
     }
 }
+
+/// Navnet på det preset, instansen bruger. Et, der ikke findes længere, kan stadig slås fra.
+fn preset(i: &Instance) -> Option<&str> { i.profile.as_deref().and_then(|p| PROFILES.iter().find(|x| x.id == p).map(|x| x.name).or(i.undo.as_ref().map(|u| u.profile.as_str()))) }
 
 fn tuning(i: &Instance) -> Tuning { Tuning { memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() } }
 
@@ -1078,6 +1059,19 @@ fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, name: &str, right: &str, wh
     }
     if r.clicked() { *on = !*on; }
     r.clicked()
+}
+
+/// Et valg blandt flere, tegnet som en boks med navn og én linje.
+fn card(ui: &mut Ui, size: Vec2, on: bool, name: &str, about: &str, enabled: bool) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, r) = hit(ui, size, &format!("{name}. {about}"), Some(on));
+        ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() && enabled { HOVER } else { LIFT }, Stroke::new(1.0_f32, if on { COPPER } else { LINE }), StrokeKind::Inside);
+        let at = Rect::from_min_size(rect.min + vec2(12.0, 9.0), vec2(size.x - 24.0, 18.0));
+        let w = line(ui, at, if on { "(*) " } else { "( ) " }, bold_font(SIZE), if on { COPPER } else { DIM });
+        line(ui, Rect::from_min_max(at.min + vec2(w, 0.0), at.max), name, bold_font(SIZE), if enabled { INK } else { DIM });
+        line(ui, at.translate(vec2(0.0, 21.0)), about, font(13.0), DIM);
+        r.on_hover_text(about)
+    }).inner
 }
 
 fn side_title(ui: &mut Ui, text: &str) {
@@ -1178,7 +1172,7 @@ impl eframe::App for App {
         if let Some(mut s) = self.selftest.take() { s.step(self, ctx); self.selftest = Some(s); }
 
         // En halv gendannelse ville efterlade instansen i stykker.
-        if ctx.input(|i| i.viewport().close_requested()) && (self.eng.working() || self.creating > 0) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.eng.working() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.notice = "Launcheren er ved at ændre filer. Luk den om et øjeblik.".into();
         }

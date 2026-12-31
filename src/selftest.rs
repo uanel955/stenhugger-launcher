@@ -42,8 +42,8 @@ pub fn prepare_home() {
     list[1]["favorite"] = true.into();
     list[2]["lastPlayed"] = now_ms().into();
     list[2]["loaderVersion"] = "0.18.4".into();
-    list[2]["profile"] = "balanced".into();
-    list[2]["undo"] = json!({ "snapshot": "x", "profile": "Balanceret" });
+    list[2]["profile"] = "fps".into();
+    list[2]["undo"] = json!({ "snapshot": "x", "profile": "Maksimal FPS" });
     write_json(&home.join("instances.json"), &list).unwrap();
 }
 
@@ -98,7 +98,9 @@ impl Script {
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
             ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
-            ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
+            ("3-founder", Some([1120.0, 900.0]), Box::new(|a| a.selftest_plan("founder")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
+            ("3-slaa-fra", None, Box::new(|a| { a.planning = Planning::None; a.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }), now()),
+            ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.dialog = None; a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
             ("4-kopier", Some([1024.0, 740.0]), tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
             ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
             ("6-log", None, Box::new(move |a| {
@@ -112,13 +114,12 @@ impl Script {
             ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
             ("8-navn", Some([1120.0, 740.0]), Box::new(|a| a.open_welcome()), now()),
             ("8-terning", None, Box::new(|a| click(a, [813.0, 366.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && !a.welcome.name.is_empty() && a.welcome.rolled.is_none())),
-            ("8-version", None, Box::new(|a| { a.welcome.stage = Stage::Version; a.welcome.mc = "1.21.11".into(); }), Box::new(|a| !a.versions.is_empty())),
-            ("8-version-lille", Some([820.0, 560.0]), Box::new(|_| {}), now()),
-            ("8-snapshots", None, Box::new(|a| a.welcome.snapshots = true), now()),
-            ("8-mods", Some([1120.0, 1500.0]), Box::new(|a| { a.welcome.snapshots = false; a.welcome.stage = Stage::Mods; }), Box::new(|a| matches!(a.welcome.offers, Some(Ok(_))) && !a.welcome.find.busy && !a.welcome.find.hits.is_empty())),
-            ("8-mods-soeg", Some([1120.0, 740.0]), Box::new(|a| { let h = a.welcome.find.hits[6].clone(); a.welcome.extras.push(h); a.welcome.find.query = "zoom".into(); a.search_library(false); }), Box::new(|a| !a.welcome.find.busy)),
-            ("8-mods-lille", Some([820.0, 560.0]), Box::new(|a| { let l = a.welcome.find.hits[..7].to_vec(); a.welcome.extras.extend(l); a.welcome.find.query.clear(); a.search_library(false); }), Box::new(|a| !a.welcome.find.busy)),
-            ("8-henter", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.making = true; *a.welcome.progress.lock().unwrap() = (9 << 20, 24 << 20); }), now()),
+            ("8-version", None, Box::new(|a| a.welcome.stage = Stage::Version), Box::new(|a| !a.versions.is_empty() && !a.welcome.mc.is_empty())),
+            ("8-version-aaben", None, Box::new(|a| click(a, [560.0, 322.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty())),
+            ("8-version-lille", Some([820.0, 560.0]), Box::new(|a| a.welcome.snapshots = true), now()),
+            ("8-fabric", Some([1120.0, 740.0]), Box::new(|a| a.welcome.stage = Stage::Loader), Box::new(|a| a.fabric_versions.is_some())),
+            ("8-fabric-gammel", None, Box::new(|a| a.welcome.mc = "1.8.9".into()), Box::new(|a| a.fabric_versions.is_some())),
+            ("8-oprettet", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.name = "Mosskoven".into(); a.welcome.mc = "1.21.11".into(); a.create(); }), Box::new(|a| !a.welcome.open && a.facts.is_some())),
             ("8-tom", None, Box::new(|a| { a.cancel_welcome(); a.selected = None; }), now()),
             ("9-login", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: Some("ABCD1234".into()), busy: false, error: String::new() })), now()),
         ];

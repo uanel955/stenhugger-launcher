@@ -7,7 +7,7 @@ use stenhugger::files::*;
 use stenhugger::install::{Installer, PrepOptions};
 use stenhugger::version::*;
 use stenhugger::catalog::{Shelf, SHELVES};
-use stenhugger::{auth, catalog, features, launch, modrinth};
+use stenhugger::{auth, launch, modrinth};
 
 fn dir(name: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("sh-{name}-{}", new_id())); std::fs::create_dir_all(&d).unwrap(); d }
 
@@ -60,31 +60,13 @@ fn henter_og_starter_spillet() {
     assert!(log.contains("Loading Minecraft 1.21.11 with Fabric Loader"), "spillet kom ikke i gang");
 }
 
-/// Velkomst, ydelsesprofil, fortryd og eksport mod Modrinth.
+/// Presets til og fra og eksport mod Modrinth.
 #[test]
 #[ignore]
-fn velkomst_og_ydelse() {
+fn presets_til_og_fra() {
     let root = dir("ydelse");
     let e = Engine::new(root.clone(), Box::new(|| {})).unwrap();
     let mc = "1.21.11";
-    let offers = features::offers(mc).unwrap();
-    for o in &offers { println!("{} {} {:?}", o.feature().id, o.ok, o.mods); }
-    assert!(offers.iter().all(|o| o.ok));
-    let ids: Vec<String> = offers.iter().map(|o| o.feature().id.to_string()).collect();
-    let extra: Vec<_> = catalog::search("", mc, Shelf::Mods, 0).unwrap().0.into_iter().filter(|h| ["Mod Menu", "Zoomify"].iter().any(|t| h.title.contains(t))).collect();
-    assert!(!extra.is_empty());
-    let i = e.create_starter("Alt", mc, &ids, &extra, &Cancel::new(), &|_, _| {}).unwrap();
-    assert!(i.fabric() && i.profile.as_deref() == Some("balanced"));
-    println!("{} mods", e.mods(&i.id).len());
-    assert!(e.mods(&i.id).iter().any(|m| m.id == "sodium"));
-    assert!(extra.iter().all(|h| e.installed(&i.id).unwrap().contains(&h.project)));
-    assert!(e.create_starter("Fejl", mc, &["findes-ikke".into()], &[], &Cancel::new(), &|_, _| {}).is_err());
-    // Annulleret midt i hentningen.
-    let stop = Cancel::new();
-    assert_eq!(e.create_starter("Stop", mc, &ids, &[], &stop, &|d, _| if d > 0 { stop.stop() }).unwrap_err(), ABORTED);
-    assert_eq!(e.state().instances.len(), 1);
-    assert_eq!(std::fs::read_dir(root.join("instances")).unwrap().count(), 1); // intet efterladt
-
     let i = e.create_instance(&Input { name: "Tom".into(), mc: mc.into(), memory_mb: 2048, ..Default::default() }).unwrap();
     let (plan, basis) = e.plan(&i.id, "quality").unwrap();
     for c in &plan.changes { println!("{:?} {} {} -> {} {}", c.kind, c.title, c.from, c.to, c.experimental); }
@@ -102,6 +84,26 @@ fn velkomst_og_ydelse() {
     e.undo_plan(&i.id).unwrap();
     let back = e.instance(&i.id).unwrap();
     assert_eq!((back.fabric(), back.memory_mb, e.mods(&i.id).len()), (false, 2048, 0));
+
+    // Founder's choice, og så et andet oveni: slås det fra, er alt som før det første.
+    for p in ["founder", "fps"] {
+        let (plan, basis) = e.plan(&i.id, p).unwrap();
+        assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
+        let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
+        let picks = plan.changes.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        println!("{p}: {picks:?}");
+        e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
+        assert_eq!(e.instance(&i.id).unwrap().profile.as_deref(), Some(p));
+    }
+    assert!(e.mods(&i.id).len() >= 9);
+    let game = e.game_dir(&i.id);
+    assert_eq!(std::fs::read_dir(game.join("config").join("huds")).unwrap().count(), 2);
+    assert!(game.join("config").join("gammautils.json").exists());
+    e.undo_plan(&i.id).unwrap();
+    let back = e.instance(&i.id).unwrap();
+    assert_eq!((back.fabric(), back.memory_mb, back.profile, back.undo.is_none(), e.mods(&i.id).len()), (false, 2048, None, true, 0));
+    let known = e.fabric_versions().unwrap();
+    assert!(known.contains("1.21.11") && !known.contains("1.8.9"));
 }
 
 /// Microsoft skal give en kode til vores app. Selve login kræver et menneske.

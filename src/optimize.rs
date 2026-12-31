@@ -2,7 +2,7 @@ use crate::content::{edit_options, list_mods, read_options, set_mod_enabled};
 use crate::files::*;
 use crate::modrinth;
 use crate::system::Hardware;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -12,7 +12,7 @@ pub struct ModInfo { pub slug: &'static str, pub name: &'static str, pub why: &'
 
 const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo { ModInfo { slug, name, why, shader: false, excludes: None } }
 
-static MODS: [ModInfo; 10] = [
+static MODS: [ModInfo; 13] = [
     m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
     m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
     m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
@@ -22,6 +22,9 @@ static MODS: [ModInfo; 10] = [
     ModInfo { shader: true, ..m("complementary-reimagined", "Complementary Reimagined", "En shaderpakke. Den lægges klar, og du slår den til i spillet under Videoindstillinger.") },
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
+    m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
+    m("evergreenhud", "FPS og CPS på skærmen", "Viser billeder og klik i sekundet i hjørnet. Kan flyttes og udvides i spillet."),
+    m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
 ];
 fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
@@ -30,11 +33,10 @@ pub const CORE: [&str; 5] = ["sodium", "lithium", "ferrite-core", "entityculling
 
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str] }
 
-pub static PROFILES: [Profile; 4] = [
+pub static PROFILES: [Profile; 3] = [
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders.", extra: &["ok-zoomer", "evergreenhud", "gamma-utils", "iris"], experimental: &[] },
     Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"] },
-    Profile { id: "balanced", name: "Balanceret", about: "Pænt og flydende. Standardvalget.", extra: &[], experimental: &[] },
     Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"] },
-    Profile { id: "massive", name: "Kæmpe verdener", about: "Meget lang synsvidde med Distant Horizons eller Voxy.", extra: &["distanthorizons"], experimental: &["voxy", "c2me-fabric"] },
 ];
 pub fn profile(id: &str) -> Option<&'static Profile> { PROFILES.iter().find(|p| p.id == id) }
 
@@ -48,7 +50,6 @@ fn wanted_options(profile: &str, hw: &Hardware) -> Vec<(&'static str, String)> {
     match profile {
         "fps" => o(10, 6, &[("enableVsync", "false"), ("maxFps", "260"), ("particles", "1"), ("entityShadows", "false"), ("biomeBlendRadius", "1")]),
         "quality" => o(if v >= 7500 { 20 } else { 12 }, 10, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "5")]),
-        "massive" => o(12, 8, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "2")]),
         _ => o(if v >= 6000 { 16 } else { 12 }, 8, &[("particles", "0"), ("entityShadows", "true"), ("biomeBlendRadius", "2")]),
     }
 }
@@ -69,7 +70,7 @@ pub fn gb(mb: u64) -> String { let t = (mb as f64 / 102.4).round() / 10.0; forma
 /// Aldrig over halvdelen af maskinens hukommelse; resten skal Windows og grafikdriveren bruge.
 pub fn recommend_memory(profile: &str, ram_mb: u64, mods: usize) -> u64 {
     let cap = (ram_mb / 2 / 512 * 512).max(2048);
-    cap.min(match profile { "fps" => 4096, "quality" => 6144, "massive" => 8192, _ => if mods > 50 { 6144 } else { 4096 } })
+    cap.min(match profile { "fps" => 4096, "quality" => 6144, _ => if mods > 50 { 6144 } else { 4096 } })
 }
 
 /// En fil i instansen, som Modrinth kender. `version` er Modrinths beskrivelse af netop den udgave.
@@ -130,9 +131,9 @@ fn dependency_note(v: &Value) -> Res<String> {
 
 /// Beregner forslag uden at ændre noget.
 pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, required_java: u32) -> Res<Plan> {
-    let p = profile(profile_id).ok_or("Ukendt profil")?;
+    let p = profile(profile_id).ok_or("Ukendt preset")?;
     let mut out = Plan { profile: profile_id.into(), ..Default::default() };
-    if !t.fabric { out.changes.push(Change::new("loader", Kind::Loader, "Skift til Fabric", "Uden mods", "Fabric", "Kræves for at bruge ydelsesmods. Dine verdener kan stadig åbnes.")); }
+    if !t.fabric { out.changes.push(Change::new("loader", Kind::Loader, "Skift til Fabric", "Uden mods", "Fabric", "Kræves for at bruge mods. Dine verdener kan stadig åbnes.")); }
 
     let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
     let installed = installed_projects(game_dir)?;
@@ -159,7 +160,7 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
 
     let memory = recommend_memory(profile_id, hw.ram_mb, list_mods(game_dir).len());
     if memory == t.memory_mb { out.in_place.push(format!("{} hukommelse", gb(memory))); } else {
-        let why = if t.memory_mb > memory { "Mere end nødvendigt giver ikke flere FPS og kan give længere pauser." } else { "Passer til profilen og efterlader nok til Windows." };
+        let why = if t.memory_mb > memory { "Mere end nødvendigt giver ikke flere FPS og kan give længere pauser." } else { "Passer til presettet og efterlader nok til Windows." };
         out.changes.push(Change { memory, ..Change::new("memory", Kind::Memory, "Hukommelse", &gb(t.memory_mb), &gb(memory), why) });
     }
     let chosen = hw.javas.iter().find(|j| j.exe.to_string_lossy() == t.java);
@@ -243,6 +244,23 @@ pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
     Ok(out.into_iter().map(|o| o.1).collect())
 }
 
+/// Slår FPS, CPS og fullbright til i deres mods, hvis de ikke allerede er sat op.
+pub fn first_look(game_dir: &Path, counters: bool, fullbright: bool) -> Res<()> {
+    const HUD: &str = "org.polyfrost.evergreenhud.client.hud";
+    let config = game_dir.join("config");
+    if counters && !config.join("huds").exists() {
+        for (n, id, class, y) in [(1000, "fps", "FpsHud", 6), (1001, "cps", "CpsHud", 26)] {
+            write_json(&config.join("huds").join(format!("{n}-{id}.json")), &json!({ "hudClass": format!("{HUD}.{class}"), "x": 6, "y": y }))?;
+        }
+        // Ellers viser EvergreenHUD af sig selv den musik, der spiller på computeren.
+        let known = config.join("hud-registry.json");
+        if !known.exists() { write_json(&known, &json!({ "knownHuds": [format!("{HUD}.media.MediaHud")] }))?; }
+    }
+    let gamma = config.join("gammautils.json");
+    if fullbright && !gamma.exists() { write_json(&gamma, &json!({ "gamma": { "value": 15 } }))?; }
+    Ok(())
+}
+
 #[derive(Default, Debug)]
 pub struct Applied { pub fabric: bool, pub memory_mb: Option<u64>, pub auto_java: bool }
 
@@ -254,6 +272,9 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
     if mods.iter().any(|m| m.dir == "mods") && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
 
     install_picks(game_dir, &resolve_mods(mods, mc)?, progress)?;
+    // Tællerne og fullbright skal kunne ses fra første start. Egne indstillinger bliver ikke overskrevet.
+    let has = |id: &str| ids.iter().any(|i| i == id);
+    first_look(game_dir, has("evergreenhud"), has("gamma-utils"))?;
 
     let mut done = Applied::default();
     for c in picked {
