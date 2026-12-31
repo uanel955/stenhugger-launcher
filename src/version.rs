@@ -125,22 +125,18 @@ pub fn split_args(s: &str) -> Vec<String> {
     regex::Regex::new(r#"(?:[^\s"]|"[^"]*")+"#).unwrap().find_iter(s).map(|m| m.as_str().replace('"', "")).collect()
 }
 
-/// Kan versionen starte direkte i en bestemt verden?
-pub fn can_quick_play(version: &Value) -> bool { version["arguments"]["game"].to_string().contains("is_quick_play_singleplayer") }
-
-pub struct ArgOptions<'a> { pub vars: &'a [(&'a str, String)], pub memory_mb: u64, pub extra_jvm: &'a str, pub log_arg: Option<&'a str>, pub quick_play: bool }
+pub struct ArgOptions<'a> { pub vars: &'a [(&'a str, String)], pub memory_mb: u64, pub extra_jvm: &'a str, pub log_arg: Option<&'a str> }
 
 pub fn build_args(version: &Value, o: &ArgOptions, host: &Host) -> Vec<String> {
-    let features: &[&str] = if o.quick_play { &["is_quick_play_singleplayer"] } else { &[] };
     let args = &version["arguments"];
     let custom = split_args(o.extra_jvm);
-    let mut out = if custom.is_empty() { flatten_args(&args["default-user-jvm"], features, host) } else { custom };
+    let mut out = if custom.is_empty() { flatten_args(&args["default-user-jvm"], &[], host) } else { custom };
     out.push(format!("-Xmx{}M", o.memory_mb));
     out.extend(o.log_arg.map(String::from));
     let old = json!(["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"]);
-    out.extend(substitute(flatten_args(if args["jvm"].is_array() { &args["jvm"] } else { &old }, features, host), o.vars));
+    out.extend(substitute(flatten_args(if args["jvm"].is_array() { &args["jvm"] } else { &old }, &[], host), o.vars));
     out.push(version["mainClass"].as_str().unwrap_or("").into());
-    let game = if args["game"].is_array() { flatten_args(&args["game"], features, host) } else { version["minecraftArguments"].as_str().unwrap_or("").split(' ').map(String::from).collect() };
+    let game = if args["game"].is_array() { flatten_args(&args["game"], &[], host) } else { version["minecraftArguments"].as_str().unwrap_or("").split(' ').map(String::from).collect() };
     out.extend(substitute(game, o.vars));
     out
 }

@@ -13,7 +13,8 @@ use std::time::Duration;
 pub type Res<T> = Result<T, String>;
 pub const ABORTED: &str = "afbrudt";
 pub const OFFLINE: &str = "Ingen forbindelse til serveren. Tjek dit internet.";
-pub const UA: &str = "Stenhugger/0.2";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const UA: &str = concat!("Stenhugger/", env!("CARGO_PKG_VERSION"));
 
 /// Et stopsignal, der kan deles mellem tråde. `child` kan stoppes for sig selv.
 #[derive(Clone, Default)]

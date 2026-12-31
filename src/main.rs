@@ -24,7 +24,22 @@ fn first_instance() -> bool {
 #[cfg(not(windows))]
 fn first_instance() -> bool { true }
 
+/// Uden konsol forsvinder en fejl sporløst. Gem den, og sig det, hvis vinduet er ved at lukke.
+fn report_crashes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        before(p);
+        let file = stenhugger::engine::home().join("fejl.log");
+        let _ = stenhugger::files::write_file(&file, format!("Stenhugger {}\n{p}\n", stenhugger::files::VERSION).as_bytes());
+        if !cfg!(feature = "selftest") && std::thread::current().name() == Some("main") {
+            rfd::MessageDialog::new().set_title("Stenhugger").set_level(rfd::MessageLevel::Error)
+                .set_description(format!("Stenhugger er stødt på en fejl og lukker. Dine verdener er ikke rørt.\n\nDetaljerne ligger i {}", file.display())).show();
+        }
+    }));
+}
+
 fn main() {
+    report_crashes();
     #[cfg(feature = "selftest")]
     let shots = std::env::args().skip_while(|a| a != "--selftest").nth(1).map(std::path::PathBuf::from);
     #[cfg(feature = "selftest")]

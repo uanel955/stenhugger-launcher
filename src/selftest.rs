@@ -113,6 +113,10 @@ impl Script {
                 a.show_tab(Tab::Log);
             }), now()),
             ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
+            // En fejl i baggrunden skal kunne ses og ligge i fejl.log.
+            ("7-nedbrud", None, Box::new(move |a| { let i = id(a); a.eng.set_error(&i, None); a.selftest_crash(); }), Box::new(move |a| {
+                a.eng.state().status(&id(a)).error.is_some_and(|e| e.starts_with("Noget gik galt")) && std::fs::read_to_string(stenhugger::engine::home().join("fejl.log")).is_ok_and(|t| t.contains("med vilje"))
+            })),
             ("8-navn", Some([1120.0, 740.0]), Box::new(|a| a.open_welcome()), now()),
             ("8-terning", None, Box::new(|a| click(a, [813.0, 366.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && !a.welcome.name.is_empty() && a.welcome.rolled.is_none())),
             ("8-version", None, Box::new(|a| a.welcome.stage = Stage::Version), Box::new(|a| !a.versions.is_empty() && !a.welcome.mc.is_empty())),

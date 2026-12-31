@@ -557,7 +557,7 @@ impl Engine {
         cancel.check()?;
         // Loggen samles i en kø, så en meget snakkesalig mod ikke kan bremse brugerfladen.
         let (tx, rx) = std::sync::mpsc::channel::<Line>();
-        let mut child = launch(&prep, &LaunchOptions { game_dir: &dir, account: Some(&user), memory_mb: inst.memory_mb, extra_jvm: &inst.jvm, world: None }, Arc::new(move |l| { let _ = tx.send(l); }))?;
+        let mut child = launch(&prep, &LaunchOptions { game_dir: &dir, account: Some(&user), memory_mb: inst.memory_mb, extra_jvm: &inst.jvm }, Arc::new(move |l| { let _ = tx.send(l); }))?;
         self.edit(id, |i| i.last_played = Some(now_ms()))?;
         self.set_status(id, Status { phase: Phase::Running, ..Default::default() });
         let mut measured = Instant::now();

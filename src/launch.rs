@@ -1,7 +1,7 @@
 use crate::auth::Account;
-use crate::files::{io, Res};
+use crate::files::{io, Res, VERSION};
 use crate::install::Prep;
-use crate::version::{build_args, can_quick_play, this_host, ArgOptions};
+use crate::version::{build_args, this_host, ArgOptions};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -43,7 +43,7 @@ impl LogParser {
     }
 }
 
-pub struct LaunchOptions<'a> { pub game_dir: &'a Path, pub account: Option<&'a Account>, pub memory_mb: u64, pub extra_jvm: &'a str, pub world: Option<&'a str> }
+pub struct LaunchOptions<'a> { pub game_dir: &'a Path, pub account: Option<&'a Account>, pub memory_mb: u64, pub extra_jvm: &'a str }
 
 /// Hele kommandolinjen. Kræver en konto, der har bestået ejerskabstjekket i auth.rs.
 pub fn arguments(prep: &Prep, o: &LaunchOptions) -> Res<Vec<String>> {
@@ -52,7 +52,6 @@ pub fn arguments(prep: &Prep, o: &LaunchOptions) -> Res<Vec<String>> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let text = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
     let vars = [
-        ("quickPlaySingleplayer", o.world.unwrap_or("").into()),
         ("auth_player_name", a.name.clone()),
         ("auth_uuid", a.uuid.clone()),
         ("auth_access_token", a.access_token.clone()),
@@ -69,13 +68,12 @@ pub fn arguments(prep: &Prep, o: &LaunchOptions) -> Res<Vec<String>> {
         ("assets_index_name", text(&v["assetIndex"]["id"])),
         ("natives_directory", s(&prep.natives)),
         ("launcher_name", "Stenhugger".into()),
-        ("launcher_version", "0.1.0".into()),
+        ("launcher_version", VERSION.into()),
         ("classpath", prep.classpath.iter().map(|p| s(p)).collect::<Vec<_>>().join(";")),
         ("classpath_separator", ";".into()),
         ("library_directory", s(&prep.libraries)),
     ];
-    let quick_play = o.world.is_some() && can_quick_play(v);
-    Ok(build_args(v, &ArgOptions { vars: &vars, memory_mb: o.memory_mb, extra_jvm: o.extra_jvm, log_arg: prep.log_arg.as_deref(), quick_play }, &this_host()))
+    Ok(build_args(v, &ArgOptions { vars: &vars, memory_mb: o.memory_mb, extra_jvm: o.extra_jvm, log_arg: prep.log_arg.as_deref() }, &this_host()))
 }
 
 pub fn launch(prep: &Prep, o: &LaunchOptions, on_line: Arc<dyn Fn(Line) + Send + Sync>) -> Res<Child> {

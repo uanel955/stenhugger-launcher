@@ -49,14 +49,14 @@ fn fabric_erstatter_vanillas_udgave() {
 fn argumenter_i_gammelt_format() {
     let vars = [("auth_player_name", "Alex".to_string()), ("game_directory", r"C:\mine spil".into()), ("natives_directory", "n".into()), ("classpath", "cp".into())];
     let v = json!({ "mainClass": "Main", "minecraftArguments": "--username ${auth_player_name} --gameDir ${game_directory}" });
-    let o = ArgOptions { vars: &vars, memory_mb: 2048, extra_jvm: r#"-Da="b c" -XX:+UseG1GC"#, log_arg: None, quick_play: false };
+    let o = ArgOptions { vars: &vars, memory_mb: 2048, extra_jvm: r#"-Da="b c" -XX:+UseG1GC"#, log_arg: None };
     assert_eq!(build_args(&v, &o, &win()), ["-Da=b c", "-XX:+UseG1GC", "-Xmx2048M", "-Djava.library.path=n", "-cp", "cp", "Main", "--username", "Alex", "--gameDir", r"C:\mine spil"]);
 }
 
 #[test]
 fn aldrig_demo_og_aldrig_uden_konto() {
     let v = json!({ "mainClass": "M", "arguments": { "jvm": [], "game": ["a", { "rules": [{ "action": "allow", "features": { "is_demo_user": true } }], "value": "--demo" }] } });
-    assert_eq!(build_args(&v, &ArgOptions { vars: &[], memory_mb: 1024, extra_jvm: "", log_arg: None, quick_play: false }, &win()), ["-Xmx1024M", "M", "a"]);
+    assert_eq!(build_args(&v, &ArgOptions { vars: &[], memory_mb: 1024, extra_jvm: "", log_arg: None }, &win()), ["-Xmx1024M", "M", "a"]);
     let t = Tmp::new();
     let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
     let i = e.create_instance(&engine::Input { name: " Test ".into(), mc: "1.21.11".into(), ..Default::default() }).unwrap();
@@ -65,7 +65,7 @@ fn aldrig_demo_og_aldrig_uden_konto() {
     let prep = install::Prep { version: v, java: "findes-ikke".into(), natives: "n".into(), game_assets: "a".into(), assets: "a".into(), libraries: "l".into(), log_arg: None, classpath: vec![] };
     let tom = stenhugger::auth::Account { name: "X".into(), uuid: "1".into(), ..Default::default() };
     for account in [None, Some(&tom)] {
-        assert_eq!(launch::arguments(&prep, &launch::LaunchOptions { game_dir: &t.0, account, memory_mb: 1024, extra_jvm: "", world: None }).unwrap_err(), engine::LOGIN_FIRST);
+        assert_eq!(launch::arguments(&prep, &launch::LaunchOptions { game_dir: &t.0, account, memory_mb: 1024, extra_jvm: "" }).unwrap_err(), engine::LOGIN_FIRST);
     }
 }
 

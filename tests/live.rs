@@ -14,10 +14,10 @@ fn dir(name: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(for
 /// Kommandolinjen skal være den samme som i Electron-udgaven, tegn for tegn.
 #[test]
 #[ignore]
-fn samme_kommandolinje_som_electron() {
+fn kommandolinjen_er_den_rigtige() {
     let golden: Value = serde_json::from_str(include_str!("golden/launch.json")).unwrap();
     let inst = Installer::new(dir("golden"), None);
-    let names = ["quickPlaySingleplayer", "auth_player_name", "auth_uuid", "auth_access_token", "auth_session", "auth_xuid", "clientid", "user_type", "user_properties", "version_name", "version_type", "game_directory", "assets_root", "game_assets", "assets_index_name", "natives_directory", "launcher_name", "launcher_version", "classpath", "classpath_separator", "library_directory"];
+    let names = ["auth_player_name", "auth_uuid", "auth_access_token", "auth_session", "auth_xuid", "clientid", "user_type", "user_properties", "version_name", "version_type", "game_directory", "assets_root", "game_assets", "assets_index_name", "natives_directory", "launcher_name", "launcher_version", "classpath", "classpath_separator", "library_directory"];
     let vars: Vec<(&str, String)> = names.iter().map(|n| (*n, format!("<{n}>"))).collect();
     for g in golden.as_array().unwrap() {
         let mc = g["mc"].as_str().unwrap();
@@ -26,7 +26,7 @@ fn samme_kommandolinje_som_electron() {
         let (cp, natives) = resolve_libraries(&v, &this_host()).unwrap();
         assert_eq!(json!(cp.iter().map(|l| json!([l.path, l.url, l.sha1])).collect::<Vec<_>>()), g["classpath"], "{mc}");
         assert_eq!(json!(natives.iter().map(|l| json!([l.path, l.exclude])).collect::<Vec<_>>()), g["natives"], "{mc}");
-        let args = build_args(&v, &ArgOptions { vars: &vars, memory_mb: 4096, extra_jvm: "", log_arg: Some("LOG"), quick_play: g["quickPlay"] == true }, &this_host());
+        let args = build_args(&v, &ArgOptions { vars: &vars, memory_mb: 4096, extra_jvm: "", log_arg: Some("LOG") }, &this_host());
         assert_eq!(json!(args), g["args"], "{mc}");
     }
 }
@@ -47,7 +47,7 @@ fn henter_og_starter_spillet() {
     inst.prepare(PrepOptions { mc: "1.21.11", loader: Some(&loader), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: true, status: &|_, _, _| {} }).unwrap();
     println!("fuldt tjek på {:?}", t.elapsed());
     let tester = auth::Account { name: "Demo".into(), uuid: "0".repeat(32), access_token: "ingen-konto".into(), ..Default::default() };
-    let mut args = launch::arguments(&prep, &launch::LaunchOptions { game_dir: &game, account: Some(&tester), memory_mb: 2048, extra_jvm: "", world: None }).unwrap();
+    let mut args = launch::arguments(&prep, &launch::LaunchOptions { game_dir: &game, account: Some(&tester), memory_mb: 2048, extra_jvm: "" }).unwrap();
     args.push("--demo".into());
     let lines = Arc::new(Mutex::new(vec![]));
     let to = lines.clone();

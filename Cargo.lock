@@ -3119,12 +3119,11 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stenhugger"
-version = "0.2.0"
+version = "0.9.0"
 dependencies = [
  "base64",
  "chrono",
  "eframe",
- "flate2",
  "image",
  "open",
  "regex",

@@ -2,6 +2,7 @@
 use crate::theme::*;
 use eframe::egui::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use stenhugger::backup::{Settings, Summary};
 use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
 use stenhugger::content::Mod;
 use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning};
-use stenhugger::files::Res;
+use stenhugger::files::{write_file, Res, VERSION};
 use stenhugger::launch::Level;
 use stenhugger::modrinth;
 use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
@@ -20,7 +21,9 @@ const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af 
 
 #[path = "wizard.rs"]
 mod wizard;
-pub use wizard::{Stage, Welcome};
+pub use wizard::Welcome;
+#[cfg(feature = "selftest")]
+pub use wizard::Stage;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab { Overview, Mods, Perf, Backups, Log }
@@ -146,8 +149,11 @@ impl App {
     fn job<T: Send + 'static>(&self, work: impl FnOnce(&Engine) -> T + Send + 'static, done: impl FnOnce(&mut App, T) + Send + 'static) {
         let (eng, tx, ctx) = (self.eng.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let r = work(&eng);
-            let _ = tx.send(Box::new(move |a: &mut App| done(a, r)));
+            // Går noget helt galt, skal brugeren have det at vide. Detaljerne ligger i fejl.log.
+            let _ = tx.send(match catch_unwind(AssertUnwindSafe(|| work(&eng))) {
+                Ok(r) => Box::new(move |a: &mut App| done(a, r)),
+                Err(_) => Box::new(|a: &mut App| if let Some(id) = a.selected.clone() { a.eng.set_error(&id, Some("Noget gik galt i Stenhugger. Luk og åbn launcheren igen.".into())); }),
+            });
             ctx.request_repaint();
         });
     }
@@ -262,6 +268,8 @@ impl App {
 
     #[cfg(feature = "selftest")]
     pub fn selftest_plan(&mut self, p: &str) { self.load_plan(p); }
+    #[cfg(feature = "selftest")]
+    pub fn selftest_crash(&mut self) { self.job(|_| panic!("med vilje"), |_, _: ()| {}); }
 
     fn start_login(&mut self) {
         self.dialog = Some(Dialog::Login { code: None, busy: true, error: String::new() });
@@ -450,6 +458,10 @@ impl App {
         }
         ui.add_space(24.0);
         ui.add(Label::new(RichText::new(DISCLAIMER).size(12.5).color(DIM)).wrap());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Stenhugger {VERSION}")).size(12.5).color(DIM));
+            if ui.link(RichText::new("Licenser").size(12.5)).clicked() { show_licenses(); }
+        });
     }
 
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
@@ -1094,6 +1106,11 @@ const INFO: f32 = 26.0;
 
 /// Selvtesten skriver adressen i stedet for at åbne en browser.
 fn browse(url: &str) { if cfg!(feature = "selftest") { println!("åbner {url}"); } else { let _ = open::that_detached(url); } }
+/// Licenserne for den kode, andre har skrevet, åbnet som en almindelig tekstfil.
+fn show_licenses() {
+    let file = home().join("licenser.txt");
+    if write_file(&file, include_bytes!("../assets/licenser.txt")).is_ok() { let _ = open::that_detached(file); }
+}
 fn open_page(project: &str) { browse(&modrinth::page(project)); }
 
 /// Et lille (i) efter et navn, der er `w` bredt på linjen `at`. Sand, når der er trykket på det.
