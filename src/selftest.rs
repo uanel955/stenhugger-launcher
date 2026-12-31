@@ -127,6 +127,7 @@ impl Script {
             ("8-fabric-gammel", None, Box::new(|a| a.welcome.mc = "1.8.9".into()), Box::new(|a| a.fabric_versions.is_some())),
             ("8-oprettet", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.name = "Mosskoven".into(); a.welcome.mc = "1.21.11".into(); a.create(); }), Box::new(|a| !a.welcome.open && a.facts.is_some())),
             ("8-tom", None, Box::new(|a| { a.cancel_welcome(); a.selected = None; }), now()),
+            ("9-start-menu", None, Box::new(|a| { a.open_welcome(); a.dialog = Some(Dialog::StartMenu { busy: false, error: String::new() }); }), now()),
             ("9-login", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: Some("ABCD1234".into()), busy: false, error: String::new() })), now()),
         ];
         std::fs::create_dir_all(&dir).unwrap();

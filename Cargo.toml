@@ -31,6 +31,8 @@ eframe = { version = "0.31", default-features = false, features = ["wgpu", "defa
 wgpu = "24"
 
 [target.'cfg(windows)'.dependencies]
+# Samme udgave, som wgpu allerede bruger; kun til genvejen i Start-menuen.
+windows = { version = "0.58", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

@@ -12,6 +12,7 @@ pub mod modrinth;
 pub mod names;
 pub mod optimize;
 pub mod pack;
+pub mod startmenu;
 pub mod system;
 pub mod update;
 pub mod version;

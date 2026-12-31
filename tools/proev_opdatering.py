@@ -54,7 +54,24 @@ def case(name, signer, offered, change, updated):
         for pid in running(app): subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
         wait(lambda: not running(app), 5)
 
+def start_menu():
+    """Lægger sig selv i en Start-menu i en midlertidig mappe og åbner igen derfra."""
+    home = box / 'start-menu'; home.mkdir()
+    app = home / 'Hentet' / 'Stenhugger.exe'; app.parent.mkdir(); app.write_bytes(exe)
+    env = {**os.environ, 'STENHUGGER_HOME': str(home / 'data'), 'LOCALAPPDATA': str(home / 'Local'), 'APPDATA': str(home / 'Æøå Roaming'), 'STENHUGGER_PROEVE_ADRESSE': 'http://127.0.0.1:9', 'STENHUGGER_PROEVE_NOEGLE': '00'}
+    placed, link = home / 'Local/Programs/Stenhugger/Stenhugger.exe', home / 'Æøå Roaming/Microsoft/Windows/Start Menu/Programs/Stenhugger.lnk'
+    first = subprocess.Popen([str(app), '--laeg-paa-plads'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        ok = wait(lambda: first.poll() is not None) and wait(lambda: running(placed)) and placed.read_bytes() == exe and app.exists() and link.exists()
+        ok = ok and str(placed).split('sh-opdatering-')[1].encode('utf-16-le') in link.read_bytes()
+        print('ok  ' if ok else 'FEJL', 'start-menu', [] if ok else (first.poll(), running(placed), [str(p.relative_to(home)) for p in home.rglob('*.*')]), flush=True)
+        return ok
+    finally:
+        for pid in running(app) + running(placed): subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
+        wait(lambda: not running(placed), 5)
+
 results = [
+    start_menu(),
     case('rigtig', key, new, None, True),
     case('forkert-underskrift', thief, new, None, False),
     case('byttet-program', key, new, lambda d: d[:-1] + b'X', False),

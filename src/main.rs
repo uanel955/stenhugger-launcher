@@ -68,7 +68,7 @@ fn main() {
         #[allow(unused_mut)]
         let mut app = app::App::new(cc)?;
         #[cfg(feature = "selftest")]
-        { app.auto_upgrade = std::env::args().any(|a| a == "--opdater"); }
+        { app.auto_upgrade = std::env::args().any(|a| a == "--opdater"); if std::env::args().any(|a| a == "--laeg-paa-plads") { app.to_start_menu(); } }
         #[cfg(feature = "selftest")]
         if let Some(dir) = shots { app.selftest = Some(selftest::Script::new(dir)); }
         Ok(Box::new(app))

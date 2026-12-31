@@ -449,3 +449,18 @@ fn gammel_udgave_kommer_tilbage_hvis_den_nye_ikke_starter() {
     stenhugger::update::tidy(&exe);
     assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
 }
+
+#[test]
+#[cfg(windows)]
+fn laegger_sig_i_start_menuen() {
+    use stenhugger::startmenu::Place;
+    let t = Tmp::new();
+    put(&t.0, "Hentet/fil.exe", "program");
+    let (p, me) = (Place::new(&t.0.join("Local"), &t.0.join("Roaming")), t.0.join("Hentet").join("fil.exe"));
+    assert!(!p.done(&me));
+    p.install(&me).unwrap();
+    assert_eq!(fs::read_to_string(&p.exe).unwrap(), "program");
+    assert!(p.link.exists() && p.done(&p.exe) && !p.done(&me) && me.exists());
+    p.install(&p.exe).unwrap(); // fra sit eget sted laves kun genvejen igen
+    assert_eq!(fs::read_to_string(&p.exe).unwrap(), "program");
+}

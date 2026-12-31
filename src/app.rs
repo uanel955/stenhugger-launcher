@@ -15,6 +15,7 @@ use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning
 use stenhugger::files::{write_file, Res, VERSION};
 use stenhugger::launch::Level;
 use stenhugger::modrinth;
+use stenhugger::startmenu::{self, Place};
 use stenhugger::update::Release;
 use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
 
@@ -35,6 +36,7 @@ const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Sk
 pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary) }
 
 pub enum Dialog {
+    StartMenu { busy: bool, error: String },
     Add { plan: Adding, basis: Settings },
     Rename { name: String, error: String, focus: bool },
     Login { code: Option<String>, busy: bool, error: String },
@@ -109,6 +111,8 @@ pub struct App {
     pub fabric_versions: Option<HashSet<String>>,
     pub updates: Updates,
     pub upgrade: Upgrade,
+    /// Launcheren ligger ikke i Start-menuen endnu.
+    pub loose: bool,
     #[cfg(feature = "selftest")]
     pub auto_upgrade: bool,
     pub finder: Option<Finder>,
@@ -140,7 +144,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, upgrade: Upgrade::default(), finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             auto_upgrade: false,
@@ -154,6 +158,11 @@ impl App {
         let first = app.instances().first().map(|i| i.id.clone());
         match first { Some(id) => app.select(&id), None => app.open_welcome() }
         app.load_versions();
+        if std::env::args().any(|a| a == startmenu::PLACED) { app.notice = "Stenhugger ligger nu i Start-menuen. Du kan slette den fil, du hentede.".into(); }
+        app.loose = matches!((Place::of_user(), std::env::current_exe()), (Some(p), Ok(me)) if !p.done(&me));
+        // Spørg kun én gang. Bagefter kan det gøres fra Overblik.
+        let asked = home().join("spurgt-om-start-menu");
+        if app.loose && !cfg!(feature = "selftest") && !asked.exists() && write_file(&asked, b"").is_ok() { app.dialog = Some(Dialog::StartMenu { busy: false, error: String::new() }); }
         // Går det galt, prøves der igen næste gang. Det er ikke noget, man skal forstyrres med.
         app.job(|e| e.check_update(), |a, r| if let Ok(Some(new)) = r { a.upgrade.ready = Some(new); });
         Ok(app)
@@ -295,6 +304,22 @@ impl App {
             if let Some(Dialog::Login { code, busy, error }) = &mut a.dialog {
                 match r { Ok(true) => a.dialog = None, Ok(false) => {} Err(e) => { *code = None; *busy = false; *error = e; } }
             }
+        });
+    }
+
+    pub fn to_start_menu(&mut self) {
+        self.dialog = Some(Dialog::StartMenu { busy: true, error: String::new() });
+        self.job(|e| {
+            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            let place = Place::of_user().ok_or("Start-menuen blev ikke fundet.")?;
+            place.install(&me)?;
+            // Er noget i gang, bliver denne kopi ved med at køre. Genvejen virker næste gang.
+            if e.busy() { return Ok(false); }
+            startmenu::start(&place.exe).map(|_| true)
+        }, |a, r: Res<bool>| match r {
+            Ok(true) => { a.dialog = None; a.ctx.send_viewport_cmd(ViewportCommand::Close); }
+            Ok(false) => { a.dialog = None; a.loose = false; a.notice = "Stenhugger ligger nu i Start-menuen.".into(); }
+            Err(error) => a.dialog = Some(Dialog::StartMenu { busy: false, error }),
         });
     }
 
@@ -501,6 +526,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Stenhugger {VERSION}")).size(12.5).color(DIM));
             if ui.link(RichText::new("Licenser").size(12.5)).clicked() { show_licenses(); }
+            if self.loose && ui.link(RichText::new("Læg i Start-menuen").size(12.5)).clicked() { self.dialog = Some(Dialog::StartMenu { busy: false, error: String::new() }); }
         });
     }
 
@@ -954,6 +980,7 @@ impl App {
         let title = match &d {
             Dialog::Rename { .. } => format!("Omdøb {}", inst.as_ref().map_or("", |i| &i.name)),
             Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
+            Dialog::StartMenu { .. } => "Vil du have Stenhugger i Start-menuen?".into(),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
             Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into(), Ask::PresetOff => format!("Slå {} fra?", inst.as_ref().and_then(preset).unwrap_or("presettet")) },
         };
@@ -997,6 +1024,14 @@ impl App {
                                 else { close = true; let name = name.clone(); then = Some(Box::new(move |a| a.act(move |e, id| e.rename_instance(id, &name)))); }
                             }
                             close |= button(ui, "Annullér", Look::Plain, true).clicked();
+                        });
+                    }
+                    Dialog::StartMenu { busy, error } => {
+                        hint(ui, "Så kan du søge efter den ligesom dine andre programmer. Stenhugger kopierer sig selv til et fast sted og åbner igen derfra. Dine instanser røres ikke.");
+                        if !error.is_empty() { ui.add(Label::new(RichText::new(error.as_str()).color(RED)).wrap()); }
+                        ui.horizontal(|ui| {
+                            if button(ui, if *busy { "Et øjeblik..." } else { "Ja tak" }, Look::Primary, !*busy).clicked() { then = Some(Box::new(|a| a.to_start_menu())); }
+                            close |= button(ui, "Nej tak", Look::Plain, !*busy).clicked();
                         });
                     }
                     Dialog::Login { code, busy, error } => {
