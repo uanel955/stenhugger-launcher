@@ -1,5 +1,6 @@
 //! Velkomstens afkrydsningsliste: hver funktion er en eller flere mods fra Modrinth plus de indstillinger,
 //! der gør den synlig fra første start.
+use crate::catalog::{quarrel, Hit};
 use crate::files::*;
 use crate::modrinth;
 use crate::optimize::{resolve_mods, Pick, CORE};
@@ -103,18 +104,31 @@ pub fn write_settings(game_dir: &Path, ids: &[String]) -> Res<()> {
     Ok(())
 }
 
-/// Sætter en ny, tom instans op med de valgte funktioner. Sand, hvis den fik mods og derfor skal bruge Fabric.
-pub fn install(game_dir: &Path, mc: &str, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<bool> {
-    let available = offers(mc)?;
+/// Sætter en ny, tom instans op med de valgte funktioner og andre mods fra Modrinth.
+/// Sand, hvis den fik mods og derfor skal bruge Fabric.
+pub fn install(game_dir: &Path, mc: &str, ids: &[String], extras: &[Hit], cancel: &Cancel, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<bool> {
+    let available = if ids.is_empty() { vec![] } else { offers(mc)? };
+    cancel.check()?;
     let mut found: Vec<(&'static str, Value)> = vec![];
     for id in ids {
         let o = available.iter().find(|o| o.feature().id == id).ok_or("Ukendt funktion")?;
         if !o.ok { return Err(format!("{} findes ikke til Minecraft {mc}", o.feature().name)); }
         for x in &o.found { if !found.iter().any(|y| y.0 == x.0) { found.push(x.clone()); } }
     }
-    let resolved = resolve_mods(picks(&found), mc)?;
+    let others: Mutex<Vec<(usize, Pick)>> = Mutex::default();
+    pool(&extras.iter().enumerate().collect::<Vec<_>>(), 8, &|| {}, |(n, h)| {
+        cancel.check()?;
+        let version = modrinth::best_version(&h.project, mc, "fabric")?.ok_or(format!("{} findes ikke til Minecraft {mc}. Fravælg den for at fortsætte.", h.title))?;
+        others.lock().unwrap().push((*n, Pick { version, by: h.title.clone(), dir: "mods", pinned: false }));
+        Ok(())
+    })?;
+    let mut others = others.into_inner().unwrap();
+    others.sort_by_key(|o| o.0);
+    let resolved = resolve_mods(picks(&found).into_iter().chain(others.into_iter().map(|o| o.1)).collect(), mc)?;
+    cancel.check()?;
+    if let Some((a, b)) = quarrel(&resolved) { return Err(format!("{} og {} passer ifølge udgiveren ikke sammen. Fravælg en af dem.", modrinth::title(&a)?, modrinth::title(&b)?)); }
     let tasks = resolved.iter().map(|p| modrinth::task(&p.version, &game_dir.join("mods"))).collect::<Res<Vec<_>>>()?;
-    download_all(tasks, &Cancel::new(), false, progress)?;
+    download_all(tasks, cancel, false, progress)?;
     write_settings(game_dir, ids)?;
     Ok(!resolved.is_empty())
 }

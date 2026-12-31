@@ -104,6 +104,15 @@ fn clashes(picks: &[Pick], have: &HashMap<String, Have>) -> Vec<(String, String)
     out
 }
 
+/// Det første par i en ny samling, hvor den ene siger, at den ikke kan sammen med den anden.
+pub fn quarrel(picks: &[Pick]) -> Option<(String, String)> {
+    let project = |p: &Pick| p.version["project_id"].as_str().unwrap_or("").to_string();
+    picks.iter().find_map(|p| p.version["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "incompatible").find_map(|d| {
+        let q = picks.iter().find(|q| d["project_id"] == q.version["project_id"] && d["version_id"].as_str().is_none_or(|x| x == id(&q.version)))?;
+        (project(p) != project(q)).then(|| (project(p), project(q)))
+    }))
+}
+
 pub fn add(plan: &Adding, game_dir: &Path, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<()> { install_picks(game_dir, &plan.picks, progress) }
 
 /* ---------- Opdatér ---------- */

@@ -1,5 +1,5 @@
 //! Går alle sider igennem på en maskine uden bruger og gemmer et billede af hver. Bygges kun med `--features selftest`.
-use crate::app::{App, Ask, Dialog, Planning, Tab, Updates};
+use crate::app::{App, Ask, Dialog, Planning, Tab, Updates, Stage};
 use eframe::egui::{self, *};
 use serde_json::json;
 use std::path::PathBuf;
@@ -110,9 +110,16 @@ impl Script {
                 a.show_tab(Tab::Log);
             }), now()),
             ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
-            ("8-velkomst-lille", Some([820.0, 560.0]), Box::new(|a| a.open_welcome()), Box::new(|a| matches!(a.welcome.offers, Some(Ok(_))))),
-            ("8-velkomst", Some([1120.0, 740.0]), Box::new(|_| {}), now()),
-            ("9-ny", None, Box::new(|a| a.dialog = Some(Dialog::Create { name: String::new(), mc: "1.21.11".into(), fabric: true, all: false, error: String::new() })), now()),
+            ("8-navn", Some([1120.0, 740.0]), Box::new(|a| a.open_welcome()), now()),
+            ("8-terning", None, Box::new(|a| click(a, [813.0, 366.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && !a.welcome.name.is_empty() && a.welcome.rolled.is_none())),
+            ("8-version", None, Box::new(|a| { a.welcome.stage = Stage::Version; a.welcome.mc = "1.21.11".into(); }), Box::new(|a| !a.versions.is_empty())),
+            ("8-version-lille", Some([820.0, 560.0]), Box::new(|_| {}), now()),
+            ("8-snapshots", None, Box::new(|a| a.welcome.snapshots = true), now()),
+            ("8-mods", Some([1120.0, 1500.0]), Box::new(|a| { a.welcome.snapshots = false; a.welcome.stage = Stage::Mods; }), Box::new(|a| matches!(a.welcome.offers, Some(Ok(_))) && !a.welcome.find.busy && !a.welcome.find.hits.is_empty())),
+            ("8-mods-soeg", Some([1120.0, 740.0]), Box::new(|a| { let h = a.welcome.find.hits[6].clone(); a.welcome.extras.push(h); a.welcome.find.query = "zoom".into(); a.search_library(false); }), Box::new(|a| !a.welcome.find.busy)),
+            ("8-mods-lille", Some([820.0, 560.0]), Box::new(|a| { let l = a.welcome.find.hits[..7].to_vec(); a.welcome.extras.extend(l); a.welcome.find.query.clear(); a.search_library(false); }), Box::new(|a| !a.welcome.find.busy)),
+            ("8-henter", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.making = true; *a.welcome.progress.lock().unwrap() = (9 << 20, 24 << 20); }), now()),
+            ("8-tom", None, Box::new(|a| { a.cancel_welcome(); a.selected = None; }), now()),
             ("9-login", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: Some("ABCD1234".into()), busy: false, error: String::new() })), now()),
         ];
         std::fs::create_dir_all(&dir).unwrap();

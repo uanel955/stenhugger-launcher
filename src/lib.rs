@@ -10,6 +10,7 @@ pub mod folders;
 pub mod install;
 pub mod launch;
 pub mod modrinth;
+pub mod names;
 pub mod optimize;
 pub mod pack;
 pub mod system;

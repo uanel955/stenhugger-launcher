@@ -7,7 +7,7 @@ use stenhugger::files::*;
 use stenhugger::install::{Installer, PrepOptions};
 use stenhugger::version::*;
 use stenhugger::catalog::{Shelf, SHELVES};
-use stenhugger::{auth, features, launch, modrinth};
+use stenhugger::{auth, catalog, features, launch, modrinth};
 
 fn dir(name: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("sh-{name}-{}", new_id())); std::fs::create_dir_all(&d).unwrap(); d }
 
@@ -71,11 +71,18 @@ fn velkomst_og_ydelse() {
     for o in &offers { println!("{} {} {:?}", o.feature().id, o.ok, o.mods); }
     assert!(offers.iter().all(|o| o.ok));
     let ids: Vec<String> = offers.iter().map(|o| o.feature().id.to_string()).collect();
-    let i = e.create_starter("Alt", mc, &ids, &|_, _| {}).unwrap();
+    let extra: Vec<_> = catalog::search("", mc, Shelf::Mods, 0).unwrap().0.into_iter().filter(|h| ["Mod Menu", "Zoomify"].iter().any(|t| h.title.contains(t))).collect();
+    assert!(!extra.is_empty());
+    let i = e.create_starter("Alt", mc, &ids, &extra, &Cancel::new(), &|_, _| {}).unwrap();
     assert!(i.fabric() && i.profile.as_deref() == Some("balanced"));
     println!("{} mods", e.mods(&i.id).len());
     assert!(e.mods(&i.id).iter().any(|m| m.id == "sodium"));
-    assert!(e.create_starter("Fejl", mc, &["findes-ikke".into()], &|_, _| {}).is_err());
+    assert!(extra.iter().all(|h| e.installed(&i.id).unwrap().contains(&h.project)));
+    assert!(e.create_starter("Fejl", mc, &["findes-ikke".into()], &[], &Cancel::new(), &|_, _| {}).is_err());
+    // Annulleret midt i hentningen.
+    let stop = Cancel::new();
+    assert_eq!(e.create_starter("Stop", mc, &ids, &[], &stop, &|d, _| if d > 0 { stop.stop() }).unwrap_err(), ABORTED);
+    assert_eq!(e.state().instances.len(), 1);
     assert_eq!(std::fs::read_dir(root.join("instances")).unwrap().count(), 1); // intet efterladt
 
     let i = e.create_instance(&Input { name: "Tom".into(), mc: mc.into(), memory_mb: 2048, ..Default::default() }).unwrap();

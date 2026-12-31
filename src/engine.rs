@@ -288,14 +288,16 @@ impl Engine {
         self.add(inst).inspect_err(|_| { let _ = fs::remove_dir(&dir); })
     }
 
-    /// Velkomsten: instansen kommer først på listen, når alt er hentet. `progress` får tekst, hentet og samlet.
-    pub fn create_starter(&self, name: &str, mc: &str, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Instance> {
+    /// Ny instans: den kommer først på listen, når alt er hentet. `progress` får hentet og samlet.
+    /// Bliver den annulleret eller går i stå, er der intet tilbage af den.
+    pub fn create_starter(&self, name: &str, mc: &str, ids: &[String], extras: &[catalog::Hit], cancel: &Cancel, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Instance> {
         let mut inst = self.fresh(&Input { name: name.into(), mc: mc.into(), ..Default::default() })?;
         let dir = self.claim(&mut inst)?;
-        let made = features::install(&dir, mc, ids, progress).and_then(|fabric| {
+        let made = features::install(&dir, mc, ids, extras, cancel, progress).and_then(|fabric| {
             if fabric { inst.loader = "fabric".into(); }
-            inst.memory_mb = optimize::recommend_memory("balanced", self.hardware().ram_mb, ids.len());
+            inst.memory_mb = optimize::recommend_memory("balanced", self.hardware().ram_mb, ids.len() + extras.len());
             inst.profile = ids.iter().any(|i| i == "boost").then(|| "balanced".into());
+            cancel.check()?;
             self.add(inst)
         });
         if made.is_err() { let _ = fs::remove_dir_all(&dir); } // kun den mappe, vi selv lige har lavet

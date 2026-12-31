@@ -9,14 +9,18 @@ use std::time::{Duration, Instant};
 use stenhugger::backup::{Settings, Summary};
 use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
 use stenhugger::content::Mod;
-use stenhugger::engine::{home, Engine, Input, Instance, Overview, Phase, Status, Tuning};
+use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning};
 use stenhugger::features::{self, Offer, ON_SCREEN};
-use stenhugger::files::Res;
+use stenhugger::files::{Cancel, Res, ABORTED};
 use stenhugger::launch::Level;
 use stenhugger::optimize::{gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
+
+#[path = "wizard.rs"]
+mod wizard;
+pub use wizard::{Stage, Welcome};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab { Overview, Mods, Perf, Backups, Log }
@@ -27,7 +31,6 @@ pub enum Ask { Delete, Export, Restore(Summary), DeleteBackup(Summary) }
 
 pub enum Dialog {
     Add { plan: Adding, basis: Settings },
-    Create { name: String, mc: String, fabric: bool, all: bool, error: String },
     Rename { name: String, error: String, focus: bool },
     Login { code: Option<String>, busy: bool, error: String },
     Ask { what: Ask, check: bool },
@@ -49,12 +52,37 @@ pub struct Finder {
     total: Option<(u64, bool)>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
 }
 
-#[derive(Default)]
-pub struct Welcome {
-    pub open: bool, pub name: String, pub mc: String, pub picks: Option<HashSet<&'static str>>,
-    /// Versionen, der er spurgt om, og svaret, når det kommer.
-    pub asked: String, pub offers: Option<Res<Vec<Offer>>>,
-    pub making: bool, pub progress: Arc<Mutex<(u64, u64)>>, pub error: String,
+impl Finder {
+    /// Begynder en søgning og giver dens nummer, tekst, hvor den starter, og om der søges efter noget bestemt.
+    fn begin(&mut self, more: bool) -> (u32, String, usize, bool) {
+        self.typed = None;
+        self.seq += 1;
+        self.busy = true;
+        self.error.clear();
+        (self.seq, self.query.clone(), if more { self.hits.len() } else { 0 }, !self.query.trim().is_empty())
+    }
+
+    fn answer(&mut self, r: Res<(Vec<Hit>, u64)>, offset: usize, searched: bool) {
+        self.busy = false;
+        match r {
+            Ok((hits, total)) => {
+                if offset == 0 { self.hits.clear(); }
+                for h in hits { if !self.hits.iter().any(|o| o.project == h.project) { self.hits.push(h); } }
+                self.more = offset + PAGE < total as usize;
+                self.total = Some((total, searched));
+            }
+            Err(e) => self.error = e,
+        }
+    }
+
+    /// Om der skal søges nu: på Enter, eller når man er holdt op med at skrive.
+    fn typing(&mut self, ui: &Ui, r: &Response) -> bool {
+        if r.changed() { self.typed = Some(Instant::now()); }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { return true; }
+        let Some(t) = self.typed else { return false };
+        if t.elapsed() <= TYPING { ui.ctx().request_repaint_after(TYPING); }
+        t.elapsed() > TYPING
+    }
 }
 
 pub struct App {
@@ -81,6 +109,8 @@ pub struct App {
     pub versions: Vec<(String, bool)>,
     versions_error: String,
     pub welcome: Welcome,
+    /// Nye instanser, der bliver hentet eller ryddet op efter.
+    creating: usize,
     pub dialog: Option<Dialog>,
     blocks: HashMap<String, TextureHandle>,
     icons: HashMap<String, TextureHandle>,
@@ -101,7 +131,7 @@ impl App {
         let (tx, rx) = channel();
         let mut app = App {
             eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
-            form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
+            form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), creating: 0, dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
             #[cfg(feature = "selftest")]
@@ -234,51 +264,6 @@ impl App {
 
     #[cfg(feature = "selftest")]
     pub fn selftest_plan(&mut self, p: &str) { self.load_plan(p); }
-
-    pub fn open_welcome(&mut self) {
-        if self.welcome.making { return; }
-        let name = if self.eng.state().instances.is_empty() { "Min første instans" } else { "" };
-        self.welcome = Welcome { open: true, name: name.into(), mc: self.newest(), ..Default::default() };
-    }
-
-    fn load_offers(&mut self) {
-        let mc = self.welcome.mc.clone();
-        self.welcome.asked = mc.clone();
-        self.welcome.offers = None;
-        self.welcome.error.clear();
-        let me = mc.clone();
-        self.job(move |_| features::offers(&mc), move |a, r| {
-            if a.welcome.asked != me { return; }
-            if r.is_ok() && a.welcome.picks.is_none() { a.welcome.picks = Some(features::FEATURES.iter().filter(|f| f.on).map(|f| f.id).collect()); }
-            a.welcome.offers = Some(r);
-        });
-    }
-
-    fn chosen(&self) -> Vec<&Offer> {
-        let (Some(Ok(l)), Some(p)) = (&self.welcome.offers, &self.welcome.picks) else { return vec![] };
-        l.iter().filter(|o| o.ok && p.contains(o.feature().id)).collect()
-    }
-
-    fn create_starter(&mut self) {
-        let ids: Vec<String> = self.chosen().iter().map(|o| o.feature().id.to_string()).collect();
-        let hud = self.chosen().iter().any(|o| o.feature().group == ON_SCREEN);
-        let w = &mut self.welcome;
-        w.making = true;
-        w.error.clear();
-        w.progress = Arc::default();
-        let (name, mc, progress, ctx) = (w.name.clone(), w.mc.clone(), w.progress.clone(), self.ctx.clone());
-        self.job(move |e| e.create_starter(&name, &mc, &ids, &|d, t| { *progress.lock().unwrap() = (d, t); ctx.request_repaint(); }), move |a, r| {
-            a.welcome.making = false;
-            match r {
-                Ok(i) => {
-                    a.tab = Tab::Overview;
-                    a.select(&i.id);
-                    a.notice = format!("{} er klar.{}{}", i.name, if a.logged_in() { "" } else { " Log ind for at spille." }, if hud { " Tryk på højre Shift i spillet for at flytte det, du ser på skærmen." } else { "" });
-                }
-                Err(e) => a.welcome.error = e,
-            }
-        });
-    }
 
     fn start_login(&mut self) {
         self.dialog = Some(Dialog::Login { code: None, busy: true, error: String::new() });
@@ -676,25 +661,11 @@ impl App {
     /// `more` henter næste side; ellers begynder søgningen forfra.
     pub fn search(&mut self, more: bool) {
         let (Some(id), Some(f)) = (self.selected.clone(), &mut self.finder) else { return };
-        f.typed = None;
-        f.seq += 1;
-        f.busy = true;
-        f.error.clear();
-        let (seq, query, shelf, offset) = (f.seq, f.query.clone(), f.shelf, if more { f.hits.len() } else { 0 });
-        let searched = !query.trim().is_empty();
+        let shelf = f.shelf;
+        let (seq, query, offset, searched) = f.begin(more);
         self.job(move |e| e.find(&id, &query, shelf, offset), move |a, r| {
             // Et svar på en søgning, der siden er ændret, bruges ikke.
-            let Some(f) = a.finder.as_mut().filter(|f| f.seq == seq) else { return };
-            f.busy = false;
-            match r {
-                Ok((hits, total)) => {
-                    if offset == 0 { f.hits.clear(); }
-                    for h in hits { if !f.hits.iter().any(|o| o.project == h.project) { f.hits.push(h); } }
-                    f.more = offset + PAGE < total as usize;
-                    f.total = Some((total, searched));
-                }
-                Err(e) => f.error = e,
-            }
+            if let Some(f) = a.finder.as_mut().filter(|f| f.seq == seq) { f.answer(r, offset, searched); }
         });
     }
 
@@ -726,9 +697,7 @@ impl App {
         });
         let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(f32::INFINITY).hint_text(format!("Søg efter {} til Minecraft {}", f.shelf.name().to_lowercase(), i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
         if std::mem::take(&mut f.focus) { r.request_focus(); }
-        if r.changed() { f.typed = Some(Instant::now()); }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { again = true; }
-        if let Some(t) = f.typed { if t.elapsed() > TYPING { again = true; } else { ui.ctx().request_repaint_after(TYPING); } }
+        again |= f.typing(ui, &r);
         if !f.error.is_empty() { ui.add(Label::new(RichText::new(f.error.as_str()).color(RED)).wrap()); }
         match f.total {
             _ if f.busy && f.hits.is_empty() => hint(ui, "Søger..."),
@@ -742,12 +711,7 @@ impl App {
         for h in &f.hits {
             row(ui, 56.0, |ui, rect| {
                 let text = Rect::from_min_max(rect.min + vec2(6.0, 8.0), pos2(rect.right() - 128.0, rect.top() + 28.0));
-                let count = format!("{} hentet", count(h.downloads));
-                let side = ui.fonts(|f| f.layout_no_wrap(count.clone(), font(13.0), DIM).size().x);
-                let w = line(ui, Rect::from_min_max(text.min, text.max - vec2(side + 14.0, 0.0)), &h.title, bold_font(SIZE), INK);
-                line(ui, Rect::from_min_max(text.min + vec2(w + 10.0, 0.0), text.max - vec2(side + 14.0, 0.0)), &format!("af {}", h.author), font(13.0), DIM);
-                line(ui, Rect::from_min_max(pos2(text.right() - side, text.top()), text.max + vec2(4.0, 0.0)), &count, font(13.0), DIM);
-                line(ui, text.translate(vec2(0.0, 20.0)), &h.about, font(13.0), DIM);
+                hit_text(ui, text, h);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if f.installed.contains(&h.project) { ui.label(RichText::new("[ OK ]").color(PATINA)).on_hover_text("Ligger allerede i instansen"); }
                     else if f.preparing.as_ref() == Some(&h.project) { ui.label(dim("Ser efter...")); }
@@ -949,76 +913,6 @@ impl App {
         });
     }
 
-    fn welcome_page(&mut self, ui: &mut Ui) {
-        if self.welcome.mc != self.welcome.asked && !self.welcome.mc.is_empty() { self.load_offers(); }
-        let first = self.eng.state().instances.is_empty();
-        let making = self.welcome.making;
-        let ready = matches!(self.welcome.offers, Some(Ok(_)));
-        TopBottomPanel::bottom("velkomst-bund").frame(Frame::new().fill(PANEL).inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 14 })).show_separator_line(false).show_inside(ui, |ui| {
-            ui.painter().hline(ui.max_rect().expand2(vec2(24.0, 0.0)).x_range(), ui.max_rect().top() - 12.0, Stroke::new(1.0_f32, LINE));
-            let mut mods: Vec<String> = vec![];
-            for o in self.chosen() { for m in &o.mods { if !mods.contains(m) { mods.push(m.clone()); } } }
-            let text = if making {
-                let (d, t) = *self.welcome.progress.lock().unwrap();
-                if t > 0 { format!("Henter mods {} {} af {}", meter(d as f64 / t as f64, 28), mb(d), mb(t)) } else { "Finder mods...".into() }
-            } else if !ready { String::new() } else if mods.is_empty() { "Ingen mods valgt. Instansen bliver almindelig Minecraft.".into() }
-            else { format!("Henter Fabric og {} mods fra Modrinth: {}.", mods.len(), mods.join(", ")) };
-            ui.allocate_ui(vec2(ui.available_width(), 50.0), |ui| { ui.set_min_height(50.0); ui.add(Label::new(dim(text).size(13.0)).wrap()); });
-            if !self.welcome.error.is_empty() { ui.add(Label::new(RichText::new(&self.welcome.error).color(RED)).wrap()); }
-            ui.horizontal(|ui| {
-                if button(ui, "Opret instans", Look::Primary, ready && !making).clicked() { self.create_starter(); }
-                if button(ui, "Tom instans i stedet", Look::Plain, !making).clicked() { self.dialog = Some(Dialog::Create { name: String::new(), mc: self.newest(), fabric: false, all: false, error: String::new() }); }
-                if !first && button(ui, "Annullér", Look::Plain, !making).clicked() { self.welcome.open = false; }
-            });
-        });
-        CentralPanel::default().frame(Frame::new().fill(PAPER)).show_inside(ui, |ui| {
-            ScrollArea::vertical().id_salt("velkomst").auto_shrink(false).show(ui, |ui| Frame::new().inner_margin(Margin { left: 24, right: 24, top: 22, bottom: 18 }).show(ui, |ui| {
-                ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 0.0; ui.label(bold("$ ").size(22.0).color(PATINA)); ui.label(bold(if first { "Velkommen til Stenhugger" } else { "Ny instans" }).size(22.0).color(INK)); });
-                hint(ui, "Kryds det af, du vil have med. Launcheren henter modsene og slår dem til, så det hele er klar, første gang du spiller.");
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!making, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        let half = (ui.available_width().min(680.0) - 14.0) / 2.0;
-                        field(ui, "Navn", &mut self.welcome.name, "", half);
-                        versions_box(ui, "velkomst-mc", &self.versions, &mut self.welcome.mc, None, false, half);
-                    });
-                    ui.add_space(8.0);
-                    self.offers(ui);
-                });
-            }));
-        });
-    }
-
-    fn offers(&mut self, ui: &mut Ui) {
-        let mut again = false;
-        match (&self.welcome.offers, &mut self.welcome.picks) {
-            _ if self.welcome.asked.is_empty() && !self.versions_error.is_empty() => { ui.label(RichText::new(&self.versions_error).color(RED)); if button(ui, "Prøv igen", Look::Plain, true).clicked() { self.versions_error.clear(); self.load_versions(); } }
-            (Some(Err(e)), _) => { ui.label(RichText::new(format!("Listen kunne ikke hentes. {e}")).color(RED)); again = button(ui, "Prøv igen", Look::Plain, true).clicked(); }
-            (Some(Ok(list)), Some(picks)) => {
-                let mut groups: Vec<&str> = vec![];
-                for o in list { if !groups.contains(&o.feature().group) { groups.push(o.feature().group); } }
-                let mc = &self.welcome.asked;
-                let mut show = |ui: &mut Ui, group: &str| {
-                    heading(ui, group, INK);
-                    for o in list.iter().filter(|o| o.feature().group == group) {
-                        let f = o.feature();
-                        let mut on = o.ok && picks.contains(f.id);
-                        let about = if !o.ok { format!("Findes ikke til Minecraft {mc}.") } else if f.note.is_empty() { f.about.into() } else { format!("{} {}", f.about, f.note) };
-                        if choice(ui, &mut on, f.name, "", &about, o.ok) { if on { picks.insert(f.id); } else { picks.remove(f.id); } }
-                    }
-                    ui.add_space(12.0);
-                };
-                if ui.available_width() > 680.0 {
-                    ui.spacing_mut().item_spacing.x = 28.0;
-                    ui.columns(2, |c| for (n, g) in groups.iter().enumerate() { show(&mut c[if n == 1 { 1 } else { 0 }], g); });
-                } else { for g in groups { show(ui, g); } }
-            }
-            _ => hint(ui, &if self.welcome.mc.is_empty() { "Henter versionslisten...".to_string() } else { format!("Ser efter mods til Minecraft {}...", self.welcome.mc) }),
-        }
-        if again { self.load_offers(); }
-    }
-
     fn dialogs(&mut self, ctx: &Context) {
         let Some(mut d) = self.dialog.take() else { return };
         let mut close = false;
@@ -1026,7 +920,6 @@ impl App {
         let inst = self.current();
         let account = self.eng.state().account.as_ref().map(|a| a.name.clone());
         let title = match &d {
-            Dialog::Create { .. } => "Ny instans".into(),
             Dialog::Rename { .. } => format!("Omdøb {}", inst.as_ref().map_or("", |i| &i.name)),
             Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
@@ -1067,24 +960,6 @@ impl App {
                             if button(ui, "Omdøb", Look::Primary, true).clicked() || enter {
                                 if name.trim().is_empty() { *error = "Giv instansen et navn".into(); }
                                 else { close = true; let name = name.clone(); then = Some(Box::new(move |a| a.act(move |e, id| e.rename_instance(id, &name)))); }
-                            }
-                            close |= button(ui, "Annullér", Look::Plain, true).clicked();
-                        });
-                    }
-                    Dialog::Create { name, mc, fabric, all, error } => {
-                        field(ui, "Navn", name, "Fx Overlevelse", 442.0);
-                        let keep = mc.clone();
-                        versions_box(ui, "ny-mc", &self.versions, mc, Some(&keep), *all, 442.0);
-                        ui.horizontal(|ui| { check(ui, all, "Vis også snapshots og gamle versioner", true); ui.label(dim("Vis også snapshots og gamle versioner")); });
-                        loader_box(ui, "ny-loader", fabric, 442.0);
-                        if error.is_empty() { error.clone_from(&self.versions_error); }
-                        if !error.is_empty() { ui.label(RichText::new(error.as_str()).color(RED)); }
-                        ui.horizontal(|ui| {
-                            if button(ui, "Opret instans", Look::Primary, true).clicked() {
-                                match self.eng.create_instance(&Input { name: name.clone(), mc: mc.clone(), fabric: *fabric, ..Default::default() }) {
-                                    Ok(i) => { close = true; then = Some(Box::new(move |a| { a.tab = Tab::Overview; a.select(&i.id); })); }
-                                    Err(e) => *error = e,
-                                }
                             }
                             close |= button(ui, "Annullér", Look::Plain, true).clicked();
                         });
@@ -1210,6 +1085,16 @@ fn side_title(ui: &mut Ui, text: &str) {
     line(ui, rect.translate(vec2(14.0, 0.0)), text, font(12.5), DIM);
 }
 
+/// Navn, udgiver, hentninger og beskrivelse af et søgeresultat. `at` er den øverste linje.
+fn hit_text(ui: &Ui, at: Rect, h: &Hit) {
+    let count = format!("{} hentet", count(h.downloads));
+    let side = ui.fonts(|f| f.layout_no_wrap(count.clone(), font(13.0), DIM).size().x);
+    let w = line(ui, Rect::from_min_max(at.min, at.max - vec2(side + 14.0, 0.0)), &h.title, bold_font(SIZE), INK);
+    line(ui, Rect::from_min_max(at.min + vec2(w + 10.0, 0.0), at.max - vec2(side + 14.0, 0.0)), &format!("af {}", h.author), font(13.0), DIM);
+    line(ui, Rect::from_min_max(pos2(at.right() - side, at.top()), at.max + vec2(4.0, 0.0)), &count, font(13.0), DIM);
+    line(ui, at.translate(vec2(0.0, 20.0)), &h.about, font(13.0), DIM);
+}
+
 fn count(n: u64) -> String {
     if n >= 1_000_000 { return format!("{:.1} mio.", n as f64 / 1e6).replace('.', ",").replace(" mio,", " mio."); }
     if n >= 1000 { format!("{}.{:03}", n / 1000, n % 1000) } else { n.to_string() }
@@ -1277,29 +1162,6 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str, width:
     }).inner
 }
 
-fn versions_box(ui: &mut Ui, id: &str, all: &[(String, bool)], value: &mut String, keep: Option<&str>, snapshots: bool, width: f32) {
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(dim("Minecraft-version"));
-        let list: Vec<&str> = keep.filter(|k| !all.iter().any(|v| v.0 == *k)).into_iter().chain(all.iter().filter(|v| snapshots || v.1 || keep == Some(v.0.as_str())).map(|v| v.0.as_str())).filter(|v| !v.is_empty()).collect();
-        ComboBox::from_id_salt(id).width(width).height(320.0).selected_text(value.as_str()).show_ui(ui, |ui| {
-            // Listen kan være på flere hundrede, så kun de synlige bliver tegnet.
-            let h = ui.spacing().interact_size.y;
-            ScrollArea::vertical().max_height(300.0).show_rows(ui, h, list.len(), |ui, rows| for v in &list[rows] { ui.selectable_value(value, v.to_string(), *v); });
-        });
-    });
-}
-
-fn loader_box(ui: &mut Ui, id: &str, fabric: &mut bool, width: f32) {
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(dim("Mods"));
-        ComboBox::from_id_salt(id).width(width).selected_text(if *fabric { "Fabric" } else { "Uden mods" }).show_ui(ui, |ui| { ui.selectable_value(fabric, false, "Uden mods"); ui.selectable_value(fabric, true, "Fabric"); });
-    });
-}
-
 impl eframe::App for App {
     /// Selvtestens musetryk, ét pr. tegning, ad samme vej som rigtige.
     #[cfg(feature = "selftest")]
@@ -1316,7 +1178,7 @@ impl eframe::App for App {
         if let Some(mut s) = self.selftest.take() { s.step(self, ctx); self.selftest = Some(s); }
 
         // En halv gendannelse ville efterlade instansen i stykker.
-        if ctx.input(|i| i.viewport().close_requested()) && (self.eng.working() || self.welcome.making) {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.eng.working() || self.creating > 0) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.notice = "Launcheren er ved at ændre filer. Luk den om et øjeblik.".into();
         }
@@ -1325,11 +1187,15 @@ impl eframe::App for App {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) { self.show_tab(*tab); }
             }
         }
-        SidePanel::left("instanser").exact_width(236.0).resizable(false).frame(Frame::new().fill(PANEL)).show_separator_line(true).show(ctx, |ui| self.sidebar(ui));
-        CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ctx, |ui| match self.current() {
-            Some(i) if !self.welcome.open => self.view(ui, &i),
-            _ => self.welcome_page(ui),
-        });
+        if self.welcome.open {
+            CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ctx, |ui| self.welcome_page(ui));
+        } else {
+            SidePanel::left("instanser").exact_width(236.0).resizable(false).frame(Frame::new().fill(PANEL)).show_separator_line(true).show(ctx, |ui| self.sidebar(ui));
+            CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ctx, |ui| match self.current() {
+                Some(i) => self.view(ui, &i),
+                None => self.empty_page(ui),
+            });
+        }
         self.dialogs(ctx);
     }
 

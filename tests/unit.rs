@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use stenhugger::backup::{Backups, Make, Settings};
 use stenhugger::files::*;
 use stenhugger::version::*;
-use stenhugger::{catalog, content, engine, features, folders, install, launch, optimize, system};
+use stenhugger::{catalog, content, engine, features, folders, install, launch, names, optimize, system};
 
 struct Tmp(PathBuf);
 impl Tmp { fn new() -> Self { let p = std::env::temp_dir().join(format!("sh-{}", new_id())); fs::create_dir_all(&p).unwrap(); Tmp(p) } }
@@ -409,4 +409,26 @@ fn mappe_i_brug() {
     drop((held, e));
     assert_eq!(get(&start(&t).game_dir("id"), "saves/V/level.dat").unwrap(), "verden");
     assert!(t.0.join("instances/Andet").exists() && !t.0.join("instances/id").exists());
+}
+
+#[test]
+fn terningens_navne() {
+    let all: std::collections::HashSet<String> = (0..300).map(|_| names::random(|_| false)).collect();
+    assert!(all.len() > 100 && all.iter().all(|n| n.chars().count() <= 40 && folders::name_for(n) == *n), "{}", all.len());
+    let first = names::random(|_| false);
+    assert!((0..300).all(|_| names::random(|n| n == first) != first));
+    assert!((0..100).all(|_| (1..=6).contains(&names::die())));
+}
+
+/// Uden mods skal der ikke bruges net, og en annulleret instans efterlader hverken mappe eller plads på listen.
+#[test]
+fn ny_instans_uden_mods_og_annulleret() {
+    let t = Tmp::new();
+    let e = start(&t);
+    let i = e.create_starter("Tom", "1.21.11", &[], &[], &Cancel::new(), &quiet).unwrap();
+    assert!(!i.fabric() && e.game_dir(&i.id).ends_with("Tom"));
+    let stop = Cancel::new();
+    stop.stop();
+    assert_eq!(e.create_starter("Væk", "1.21.11", &[], &[], &stop, &quiet).unwrap_err(), ABORTED);
+    assert_eq!((e.state().instances.len(), t.0.join("instances/Væk").exists()), (1, false));
 }
