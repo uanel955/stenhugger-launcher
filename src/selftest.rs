@@ -50,6 +50,12 @@ pub fn prepare_home() {
 type Action = Box<dyn Fn(&mut App)>;
 type Ready = Box<dyn Fn(&App) -> bool>;
 
+fn click(a: &mut App, at: [f32; 2], button: PointerButton) {
+    let pos = pos2(at[0], at[1]);
+    a.mouse.push_back(Event::PointerMoved(pos));
+    for pressed in [true, false] { a.mouse.push_back(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }); }
+}
+
 pub struct Script { dir: PathBuf, steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)>, at: usize, since: Option<Instant>, asked: bool, settled: u32 }
 
 impl Script {
@@ -59,7 +65,10 @@ impl Script {
         let now: fn() -> Ready = || Box::new(|a| a.facts.is_some() && !a.versions.is_empty());
         let steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)> = vec![
             ("1-overblik", None, Box::new(|a| a.eng.fake_hardware(Hardware { cpu: "AMD Ryzen 7 5700X".into(), threads: 16, ram_mb: 16309, os: "Windows 11 Pro".into(), gpu: "NVIDIA GeForce RTX 4060".into(), vram_mb: 8188, javas: vec![] })), now()),
-            ("2-mods", None, tab(Tab::Mods), Box::new(|a| a.mods.is_some())),
+            ("1-menu", None, Box::new(|a| click(a, [90.0, 266.0], PointerButton::Secondary)), Box::new(|a| a.mouse.is_empty())),
+            // Tryk på "Slet instans..." i menuen: Server 9 skal blive valgt, og dialogen skal spørge om netop den.
+            ("1-menu-slet", None, Box::new(|a| click(a, [130.0, 316.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_some())),
+            ("2-mods", None, Box::new(|a| { a.dialog = None; let id = a.eng.state().instances[2].id.clone(); a.select(&id); a.show_tab(Tab::Mods); }), Box::new(|a| a.mods.is_some())),
             ("2-opdateringer", None, Box::new(|a| {
                 let u = |name: &str, from: &str, to: &str, about: &str| Update { project: name.into(), name: name.into(), from: from.into(), to: to.into(), about: about.into(), old: String::new(), dir: "mods", version: json!({}) };
                 let check = Check { updates: vec![u("Lithium", "mc1.21.11-0.21.1-fabric", "mc1.21.11-0.21.4-fabric", "Nyere udgave."), u("Sodium", "mc1.21.10-0.7.3-fabric", "mc1.21.11-0.8.15-fabric", "Den nuværende er ikke lavet til 1.21.11.")], missing: vec!["Iris".into()], unknown: vec!["Min egen mod".into()] };
@@ -114,7 +123,8 @@ impl Script {
         } else if ready(app) || since.elapsed() > Duration::from_secs(40) {
             if !ready(app) && self.settled == 0 { println!("{name}: blev ikke klar"); }
             self.settled += 1;
-            if self.settled > 12 { self.asked = true; ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default())); }
+            if self.settled > 12 && since.elapsed() > Duration::from_millis(600) { // menuer og dialoger toner frem
+                self.asked = true; ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default())); }
         }
     }
 

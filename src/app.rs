@@ -82,6 +82,8 @@ pub struct App {
     phases: HashMap<String, Phase>,
     #[cfg(feature = "selftest")]
     pub selftest: Option<crate::selftest::Script>,
+    #[cfg(feature = "selftest")]
+    pub mouse: std::collections::VecDeque<Event>,
 }
 
 impl App {
@@ -95,6 +97,8 @@ impl App {
             form: Input::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
+            #[cfg(feature = "selftest")]
+            mouse: Default::default(),
         };
         let first = app.instances().first().map(|i| i.id.clone());
         match first { Some(id) => app.select(&id), None => app.open_welcome() }
@@ -319,6 +323,19 @@ impl App {
         });
     }
 
+    fn toggle_favorite(&self, i: &Instance) { if let Err(e) = self.eng.set_favorite(&i.id, !i.favorite) { self.eng.set_error(&i.id, Some(e)); } }
+
+    fn instance_menu(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        ui.set_min_width(190.0);
+        if ui.button(if i.favorite { "Fjern fra favoritter" } else { "Gør til favorit" }).clicked() { ui.close_menu(); self.toggle_favorite(i); }
+        if ui.add_enabled(idle && !self.welcome.making, Button::new(RichText::new("Slet instans...").color(RED))).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
+            ui.close_menu();
+            self.select(&i.id);
+            // Dialogen sletter den valgte instans, så det skal være den her.
+            if self.is(&i.id) { self.dialog = Some(Dialog::Ask { what: Ask::Delete, check: false }); }
+        }
+    }
+
     fn instance_row(&mut self, ui: &mut Ui, i: &Instance) {
         let s = self.status(&i.id);
         let on = !self.welcome.open && self.is(&i.id);
@@ -341,8 +358,10 @@ impl App {
             draw_star(ui, spot.center() - vec2(2.0, 0.0), 7.5, color, i.favorite);
         }
         focus_ring(ui, &star);
+        // Samme menu, uanset om man rammer rækken eller stjernen.
+        for spot in [&r, &star] { spot.context_menu(|ui| self.instance_menu(ui, i, s.phase == Phase::Idle)); }
         let star = star.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if i.favorite { "Fjern fra favoritter" } else { "Gør til favorit" });
-        if star.clicked() { if let Err(e) = self.eng.set_favorite(&i.id, !i.favorite) { self.eng.set_error(&i.id, Some(e)); } }
+        if star.clicked() { self.toggle_favorite(i); }
         else if r.clicked() { self.select(&i.id); }
     }
 
@@ -1219,6 +1238,10 @@ fn loader_box(ui: &mut Ui, id: &str, fabric: &mut bool, width: f32) {
 }
 
 impl eframe::App for App {
+    /// Selvtestens musetryk, ét pr. tegning, ad samme vej som rigtige.
+    #[cfg(feature = "selftest")]
+    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut RawInput) { if let Some(e) = self.mouse.pop_front() { raw.events.push(e); } }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         while let Ok(f) = self.rx.try_recv() { f(self); }
         self.follow();
