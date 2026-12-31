@@ -75,6 +75,12 @@ fn presets_til_og_fra() {
     let after = e.instance(&i.id).unwrap();
     assert!(after.fabric() && after.undo.is_some());
     assert!(e.mods(&i.id).iter().any(|m| m.id == "iris"));
+    let iris = e.mods(&i.id).into_iter().find(|m| m.id == "iris").unwrap();
+    assert_eq!(e.mod_page(&i.id, &iris.file).unwrap().as_deref(), Some("https://modrinth.com/project/YL57xq9U"));
+    let own = e.game_dir(&i.id).join("mods").join("min-egen.jar");
+    std::fs::write(&own, b"ikke paa Modrinth").unwrap();
+    assert_eq!(e.mod_page(&i.id, "min-egen.jar").unwrap(), None);
+    std::fs::remove_file(own).unwrap();
     assert!(e.plan(&i.id, "quality").unwrap().0.in_place.iter().any(|n| n == "Sodium"));
     let pack = root.join("ud.mrpack");
     println!("{}", e.export_instance(&i.id, &pack, false).unwrap());

@@ -7,7 +7,7 @@ use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
 use crate::optimize::{self, gb, Applied, Plan, Target};
 use crate::system::{self, Hardware, Java};
-use crate::{catalog, folders, pack};
+use crate::{catalog, folders, modrinth, pack};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -389,6 +389,13 @@ impl Engine {
     }
 
     pub fn mods(&self, id: &str) -> Vec<Mod> { list_mods(&self.game_dir(id)) }
+
+    /// Modrinths side om en installeret mod, fundet ud fra selve filen.
+    pub fn mod_page(&self, id: &str, file: &str) -> Res<Option<String>> {
+        let sha1 = sha1_file(&self.game_dir(id).join("mods").join(file))?;
+        let known = modrinth::by_hash(std::slice::from_ref(&sha1))?;
+        Ok(known[&sha1]["project_id"].as_str().map(modrinth::page))
+    }
 
     pub fn toggle_mod(&self, id: &str, file: &str, enabled: bool) -> Res<()> {
         self.change_mods(id, if enabled { "Før en mod blev slået til" } else { "Før en mod blev slået fra" }, |dir| set_mod_enabled(dir, file, enabled))

@@ -12,6 +12,7 @@ use stenhugger::content::Mod;
 use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning};
 use stenhugger::files::Res;
 use stenhugger::launch::Level;
+use stenhugger::modrinth;
 use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -473,9 +474,10 @@ impl App {
                 let mut on = m.enabled;
                 if check(ui, &mut on, &format!("{} slået til", m.name), idle) { let f = m.file.clone(); self.act(move |e, id| e.toggle_mod(id, &f, on).map(|_| String::new())); }
                 let free = rect.width() - 34.0 - 90.0;
-                let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0, rect.height()));
+                let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0 - INFO, rect.height()));
                 let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
                 if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
+                if info(ui, at, w, &m.name) { self.open_mod(&m.file, &m.name); }
                 line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
                 if self.marked.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| on_hover(ui, rect, &m.file, |ui| {
@@ -486,6 +488,17 @@ impl App {
                 }
             });
         }
+    }
+
+    /// Åbner Modrinths side om en installeret mod.
+    fn open_mod(&mut self, file: &str, name: &str) {
+        let Some(id) = self.selected.clone() else { return };
+        let (me, file, name) = (id.clone(), file.to_string(), name.to_string());
+        self.job(move |e| e.mod_page(&id, &file), move |a, r| match r {
+            Ok(Some(url)) => browse(&url),
+            Ok(None) => if a.is(&me) { a.notice = format!("{name} findes ikke på Modrinth."); },
+            Err(e) => a.eng.set_error(&me, Some(e)),
+        });
     }
 
     fn mods_bar(&mut self, ui: &mut Ui, idle: bool, several: bool) {
@@ -561,7 +574,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for u in &c.updates {
                     let mut on = picked.contains(&u.project);
-                    if choice(ui, &mut on, &u.name, &format!("{} → {}", u.from, u.to), &u.about, idle) { if on { picked.insert(u.project.clone()); } else { picked.remove(&u.project); } }
+                    if choice(ui, &mut on, &u.project, &u.name, &format!("{} → {}", u.from, u.to), &u.about, idle) { if on { picked.insert(u.project.clone()); } else { picked.remove(&u.project); } }
                 }
             });
             if !c.missing.is_empty() { hint(ui, &format!("Findes ikke til Minecraft {}: {}.", i.mc, c.missing.join(", "))); }
@@ -665,7 +678,8 @@ impl App {
         for h in &f.hits {
             row(ui, 56.0, |ui, rect| {
                 let text = Rect::from_min_max(rect.min + vec2(6.0, 8.0), pos2(rect.right() - 128.0, rect.top() + 28.0));
-                hit_text(ui, text, h);
+                let w = hit_text(ui, text, h);
+                if info(ui, text, w, &h.title) { open_page(&h.project); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if f.installed.contains(&h.project) { ui.label(RichText::new("[ OK ]").color(PATINA)).on_hover_text("Ligger allerede i instansen"); }
                     else if f.preparing.as_ref() == Some(&h.project) { ui.label(dim("Ser efter...")); }
@@ -729,7 +743,7 @@ impl App {
                         let mut on = picked.contains(&c.id);
                         let to = if c.from == "Ikke installeret" { c.to.clone() } else if c.details.is_empty() { format!("{} → {}", c.from, c.to) } else { format!("{} linjer", c.details.len()) };
                         let why = if c.details.is_empty() { c.why.clone() } else { format!("{} {}.", c.why, c.details.join(", ")) };
-                        if suggestion(ui, &mut on, &c.id, &c.title, &to, &why) {
+                        if suggestion(ui, &mut on, &c.id, c.kind == Kind::Mod, &c.title, &to, &why) {
                             if on {
                                 picked.insert(c.id.clone());
                                 for o in &plan.changes { if c.excludes == Some(o.id.as_str()) || o.excludes == Some(c.id.as_str()) { picked.remove(&o.id); } }
@@ -904,7 +918,10 @@ impl App {
                         ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
                             if plan.fabric { ui.label(RichText::new("Instansen skifter til Fabric, som mods kræver.").color(INK)); }
-                            for x in &plan.items { ui.horizontal_wrapped(|ui| { ui.label(bold("+").color(PATINA)); ui.label(bold(x.title.as_str()).color(INK)); ui.label(dim(x.what.as_str())); }); }
+                            for x in &plan.items { ui.horizontal_wrapped(|ui| { ui.label(bold("+").color(PATINA)); ui.label(bold(x.title.as_str()).color(INK));
+                                let (spot, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                                if info(ui, spot, -8.0, &x.title) { open_page(&x.project); }
+                                ui.label(dim(x.what.as_str())); }); }
                             for n in &plan.notes { ui.add_space(4.0); ui.add(Label::new(RichText::new(n.as_str()).color(AMBER)).wrap()); }
                         });
                         hint(ui, "Launcheren tager en kopi først, så du kan fortryde. Verdener røres ikke.");
@@ -1026,7 +1043,7 @@ fn on_hover(ui: &mut Ui, row: Rect, key: &str, f: impl FnOnce(&mut Ui) -> bool) 
 }
 
 /// Et forslag på én linje. Plusset folder hele forklaringen ud.
-fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, name: &str, right: &str, why: &str) -> bool {
+fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, is_mod: bool, name: &str, right: &str, why: &str) -> bool {
     let id = Id::new(("forslag", key));
     let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);
     let width = ui.available_width();
@@ -1039,7 +1056,8 @@ fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, name: &str, right: &str, wh
     draw_check(ui, Rect::from_min_size(rect.min + vec2(6.0, 9.0), vec2(16.0, 16.0)), *on, true);
     let side = ui.fonts(|f| f.layout_no_wrap(right.into(), font(13.0), PATINA).size().x).min(width * 0.45);
     let text = Rect::from_min_max(rect.min + vec2(34.0, 0.0), pos2(rect.right() - side - 20.0, rect.bottom()));
-    let w = line(ui, text, name, bold_font(SIZE), INK);
+    let mut w = line(ui, text, name, bold_font(SIZE), INK);
+    if is_mod { if info(ui, text, w, name) { open_page(key); } w += INFO; }
     let short = why.split_inclusive(". ").next().unwrap_or("").trim();
     if !open && text.width() - w > 120.0 { line(ui, Rect::from_min_max(text.min + vec2(w + 14.0, 0.0), text.max), short, font(13.0), DIM); }
     line(ui, Rect::from_min_max(pos2(rect.right() - side - 6.0, rect.top()), rect.max), right, font(13.0), PATINA);
@@ -1071,14 +1089,35 @@ fn side_title(ui: &mut Ui, text: &str) {
     line(ui, rect.translate(vec2(14.0, 0.0)), text, font(12.5), DIM);
 }
 
-/// Navn, udgiver, hentninger og beskrivelse af et søgeresultat. `at` er den øverste linje.
-fn hit_text(ui: &Ui, at: Rect, h: &Hit) {
+/// Pladsen, et lille (i) bruger efter et navn.
+const INFO: f32 = 26.0;
+
+/// Selvtesten skriver adressen i stedet for at åbne en browser.
+fn browse(url: &str) { if cfg!(feature = "selftest") { println!("åbner {url}"); } else { let _ = open::that_detached(url); } }
+fn open_page(project: &str) { browse(&modrinth::page(project)); }
+
+/// Et lille (i) efter et navn, der er `w` bredt på linjen `at`. Sand, når der er trykket på det.
+fn info(ui: &mut Ui, at: Rect, w: f32, name: &str) -> bool {
+    let c = pos2(at.left() + w + 16.0, at.center().y);
+    let r = ui.interact(Rect::from_center_size(c, vec2(20.0, 20.0)), ui.unique_id().with(("info", name)), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, format!("{name} på Modrinth")));
+    let color = if r.hovered() || r.has_focus() { COPPER_LIT } else { DIM };
+    let p = ui.painter();
+    p.circle_stroke(c, 7.0, Stroke::new(1.0_f32, color));
+    p.rect_filled(Rect::from_center_size(c - vec2(0.0, 3.0), vec2(1.6, 1.6)), 0.0, color);
+    p.rect_filled(Rect::from_center_size(c + vec2(0.0, 1.5), vec2(1.6, 5.0)), 0.0, color);
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Åbn på Modrinth").clicked()
+}
+
+/// Navn, udgiver, hentninger og beskrivelse af et søgeresultat. `at` er den øverste linje. Giver navnets bredde.
+fn hit_text(ui: &Ui, at: Rect, h: &Hit) -> f32 {
     let count = format!("{} hentet", count(h.downloads));
     let side = ui.fonts(|f| f.layout_no_wrap(count.clone(), font(13.0), DIM).size().x);
-    let w = line(ui, Rect::from_min_max(at.min, at.max - vec2(side + 14.0, 0.0)), &h.title, bold_font(SIZE), INK);
-    line(ui, Rect::from_min_max(at.min + vec2(w + 10.0, 0.0), at.max - vec2(side + 14.0, 0.0)), &format!("af {}", h.author), font(13.0), DIM);
+    let w = line(ui, Rect::from_min_max(at.min, at.max - vec2(side + 14.0 + INFO, 0.0)), &h.title, bold_font(SIZE), INK);
+    line(ui, Rect::from_min_max(at.min + vec2(w + 10.0 + INFO, 0.0), at.max - vec2(side + 14.0, 0.0)), &format!("af {}", h.author), font(13.0), DIM);
     line(ui, Rect::from_min_max(pos2(at.right() - side, at.top()), at.max + vec2(4.0, 0.0)), &count, font(13.0), DIM);
     line(ui, at.translate(vec2(0.0, 20.0)), &h.about, font(13.0), DIM);
+    w
 }
 
 fn count(n: u64) -> String {
@@ -1114,7 +1153,7 @@ fn check(ui: &mut Ui, on: &mut bool, label: &str, enabled: bool) -> bool {
 }
 
 /// Et valg med navn, detalje til højre og forklaring under. Hele fladen kan trykkes på.
-fn choice(ui: &mut Ui, on: &mut bool, name: &str, right: &str, about: &str, enabled: bool) -> bool {
+fn choice(ui: &mut Ui, on: &mut bool, project: &str, name: &str, right: &str, about: &str, enabled: bool) -> bool {
     let enabled = enabled && ui.is_enabled();
     let width = ui.available_width();
     let text = ui.painter().layout(about.into(), font(13.0), DIM, width - 40.0);
@@ -1126,9 +1165,10 @@ fn choice(ui: &mut Ui, on: &mut bool, name: &str, right: &str, about: &str, enab
     draw_check(ui, Rect::from_min_size(rect.min + vec2(6.0, 7.0), vec2(16.0, 16.0)), *on, enabled);
     let at = Rect::from_min_max(rect.min + vec2(34.0, 5.0), pos2(rect.right() - 6.0, rect.top() + 25.0));
     let w = line(ui, at, name, if enabled { bold_font(SIZE) } else { font(SIZE) }, if enabled { INK } else { DIM });
+    if info(ui, at, w, name) { open_page(project); }
     if !right.is_empty() {
         let mut job = text::LayoutJob::simple_singleline(right.into(), font(SIZE), PATINA);
-        job.wrap = text::TextWrapping::truncate_at_width((at.width() - w - 16.0).max(0.0));
+        job.wrap = text::TextWrapping::truncate_at_width((at.width() - w - 16.0 - INFO).max(0.0));
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(at.right() - g.size().x, at.center().y - g.size().y / 2.0), g, PATINA);
     }

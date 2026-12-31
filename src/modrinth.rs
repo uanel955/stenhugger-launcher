@@ -26,6 +26,9 @@ pub fn search(query: &str, facets: &Value, offset: usize, limit: usize) -> Res<V
     get(&format!("/search?query={}&facets={}&index={order}&offset={offset}&limit={limit}", enc(query), enc(&facets.to_string())))?.ok_or("Modrinth svarede ikke på søgningen".into())
 }
 
+/// Siden om en mod, shader eller ressourcepakke. `project` er id eller kortnavn.
+pub fn page(project: &str) -> String { format!("https://modrinth.com/project/{}", enc(project)) }
+
 /// sha1 -> version for de filer, Modrinth kender.
 pub fn by_hash(hashes: &[String]) -> Res<Value> {
     if hashes.is_empty() { return Ok(json!({})); }

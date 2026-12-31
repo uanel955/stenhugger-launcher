@@ -48,7 +48,7 @@ pub fn installed(game_dir: &Path) -> Res<HashSet<String>> { Ok(installed_project
 /* ---------- Tilføj ---------- */
 
 #[derive(Clone, Debug)]
-pub struct Item { pub title: String, pub what: String }
+pub struct Item { pub project: String, pub title: String, pub what: String }
 
 #[derive(Clone, Debug)]
 pub struct Adding { pub title: String, pub items: Vec<Item>, pub notes: Vec<String>, pub fabric: bool, picks: Vec<Pick> }
@@ -73,7 +73,7 @@ pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, fabric: bool, game_dir: &Path)
             Step::Fetch => number(&p.version),
             Step::Replace => format!("{} → {}", number(&old.unwrap().version), number(&p.version)),
         };
-        items.push(Item { title: if project == hit.project { hit.title.clone() } else { modrinth::title(project)? }, what });
+        items.push(Item { project: project.into(), title: if project == hit.project { hit.title.clone() } else { modrinth::title(project)? }, what });
     }
     if items.is_empty() { return Err(format!("{} er allerede tilføjet", hit.title)); }
     for (a, b) in clashes(&picks, &have) { notes.push(format!("{} passer ifølge udgiveren ikke sammen med {}.", title_of(&a, hit, game_dir, &have)?, title_of(&b, hit, game_dir, &have)?)); }

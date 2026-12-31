@@ -94,6 +94,7 @@ impl Script {
                 a.undo = Some(("x".into(), "Zoomify er tilføjet.".into()));
             }), now()),
             ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-find-info", None, Box::new(|a| click(a, [362.0, 237.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_none())),
             ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
             ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
