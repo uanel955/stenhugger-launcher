@@ -18,11 +18,22 @@ There is no public download yet. Sign-in is waiting for approval from Microsoft.
 
 ## Privacy
 
-Stenhugger has no server and collects nothing. It connects to Microsoft and Mojang for sign-in and game files, to Fabric for the mod loader, to Modrinth for mods (it sends the checksums of your mods to recognise them), and to GitHub to look for a new version of itself.
+Stenhugger has no server and collects nothing. The [privacy policy](PRIVACY.md) lists every service it connects to, and why.
+
+## Files and uninstalling
 
 Your data is in `%APPDATA%\.stenhugger`, next to `.minecraft` (set `STENHUGGER_HOME` to move it). If you let it add itself to the Start menu, the program is in `%LOCALAPPDATA%\Programs\Stenhugger`.
 
 To uninstall, delete the .exe, that program folder, the shortcut in the Start menu and `.stenhugger`. The last one also holds your worlds, so save the ones you want to keep. If something goes wrong, look in `fejl.log` in the same place.
+
+## Code signing policy
+
+Releases are not signed yet. The plan is to use free code signing provided by [SignPath.io](https://about.signpath.io), with a certificate by [SignPath Foundation](https://signpath.org). This section will say so when it is in use.
+
+- Committer, reviewer and approver: [uanel955](https://github.com/uanel955)
+- Changes from anyone else are reviewed before they are merged.
+- Only files built by [GitHub Actions](.github/workflows/release.yml) from the source in this repository are signed, and every release is approved by hand.
+- [Privacy policy](PRIVACY.md)
 
 ## Building
 
@@ -43,8 +54,9 @@ If you publish your own version, use your own Microsoft app registration (`CLIEN
 
 ## Publishing an update
 
-1. Raise the version in `Cargo.toml` and build the release.
-2. `python tools/udgiv.py Stenhugger.exe` makes and checks the files. Add `--udgiv` to put them on GitHub.
+1. Raise the version in `Cargo.toml`, and push a tag with the same number, such as `v1.0.0`. GitHub then builds the program.
+2. Download it with `gh run download --name Stenhugger` (`Stenhugger-signed` once signing is in use).
+3. `python tools/udgiv.py Stenhugger.exe` makes and checks the files. Add `--udgiv` to put them on GitHub.
 
 The launcher only accepts updates signed with the publisher's private key, which is not in this project. `tools/proev_opdatering.py` tests the whole update.
 

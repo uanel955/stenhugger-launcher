@@ -1,0 +1,53 @@
+# Bygger den udgave, folk henter. Lægger den ikke ud; det gøres bagefter med tools/udgiv.py.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions: { contents: read, actions: read }
+env: { CARGO_TERM_COLOR: never }
+jobs:
+  byg:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      # Ingen gemte filer fra tidligere kørsler: alt bygges fra kildekoden.
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --test unit
+      - run: cargo build --locked --release --bins
+      - name: Kontrollér navn og version
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\d.]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Mærket $env:GITHUB_REF_NAME passer ikke til version $version" }
+          New-Item -ItemType Directory ud | Out-Null
+          Copy-Item target/release/stenhugger.exe ud/Stenhugger.exe
+          $info = (Get-Item ud/Stenhugger.exe).VersionInfo
+          "$($info.ProductName) $($info.ProductVersion)"
+          if ($info.ProductName -ne 'Stenhugger' -or $info.ProductVersion -ne $version) { throw 'Forkert navn eller version i filen' }
+      - uses: actions/upload-artifact@v4
+        id: usigneret
+        with: { name: Stenhugger, path: ud/Stenhugger.exe, if-no-files-found: error }
+      # Springes over, indtil projektet er godkendt hos SignPath og oplysningerne er lagt ind på GitHub.
+      - name: Signér hos SignPath
+        if: ${{ github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.usigneret.outputs.artifact-id }}
+          # En godkendelse i hånden kan tage lidt tid.
+          wait-for-completion-timeout-in-seconds: 2400
+          output-artifact-directory: signeret
+      - name: Kontrollér signaturen
+        if: ${{ github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature signeret/Stenhugger.exe
+          "$($s.Status): $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid') { throw 'Signaturen er ikke gyldig' }
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        with: { name: Stenhugger-signed, path: signeret/Stenhugger.exe, if-no-files-found: error }
