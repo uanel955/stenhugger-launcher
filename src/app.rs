@@ -44,7 +44,8 @@ const TYPING: Duration = Duration::from_millis(350);
 #[derive(Default)]
 pub struct Finder {
     pub query: String, pub shelf: Shelf, pub hits: Vec<Hit>, pub installed: HashSet<String>, pub busy: bool, pub preparing: Option<String>,
-    total: Option<u64>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
+    /// Antallet på Modrinth, og om det gælder en søgning eller hele hylden.
+    total: Option<(u64, bool)>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
 }
 
 #[derive(Default)]
@@ -673,6 +674,7 @@ impl App {
         f.busy = true;
         f.error.clear();
         let (seq, query, shelf, offset) = (f.seq, f.query.clone(), f.shelf, if more { f.hits.len() } else { 0 });
+        let searched = !query.trim().is_empty();
         self.job(move |e| e.find(&id, &query, shelf, offset), move |a, r| {
             // Et svar på en søgning, der siden er ændret, bruges ikke.
             let Some(f) = a.finder.as_mut().filter(|f| f.seq == seq) else { return };
@@ -682,7 +684,7 @@ impl App {
                     if offset == 0 { f.hits.clear(); }
                     for h in hits { if !f.hits.iter().any(|o| o.project == h.project) { f.hits.push(h); } }
                     f.more = offset + PAGE < total as usize;
-                    f.total = Some(total);
+                    f.total = Some((total, searched));
                 }
                 Err(e) => f.error = e,
             }
@@ -723,9 +725,11 @@ impl App {
         if !f.error.is_empty() { ui.add(Label::new(RichText::new(f.error.as_str()).color(RED)).wrap()); }
         match f.total {
             _ if f.busy && f.hits.is_empty() => hint(ui, "Søger..."),
-            Some(0) => hint(ui, &format!("Ingen {} passer til søgningen og Minecraft {}.", f.shelf.name().to_lowercase(), i.mc)),
-            Some(_) if f.query.trim().is_empty() => hint(ui, &format!("Mest hentede på Modrinth til Minecraft {}. Intet bliver hentet, før du har set, hvad der følger med.", i.mc)),
-            _ => {}
+            Some((0, _)) => hint(ui, &format!("Ingen {} passer til søgningen og Minecraft {}.", f.shelf.name().to_lowercase(), i.mc)),
+            Some((1, true)) => hint(ui, "1 resultat."),
+            Some((n, true)) => hint(ui, &format!("{} {} passer til søgningen.", count(n), f.shelf.name().to_lowercase())),
+            Some((n, false)) => hint(ui, &format!("{} {} at vælge imellem til Minecraft {}. De mest hentede står øverst.", count(n), f.shelf.name().to_lowercase(), i.mc)),
+            None => {}
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         for h in &f.hits {
