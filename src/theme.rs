@@ -78,7 +78,8 @@ pub fn apply(ctx: &Context) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Look { Plain, Primary, Danger }
+/// `Primary` er den ene fyldte knap på skærmen. `Accent` er sidens egen vigtigste handling.
+pub enum Look { Plain, Primary, Accent, Danger }
 
 /// En knap i launcherens stil. Kan bruges med tastatur ligesom egui's egne.
 pub fn button(ui: &mut Ui, text: &str, look: Look, enabled: bool) -> Response { sized_button(ui, text, look, enabled, SIZE, Vec2::ZERO) }
@@ -91,6 +92,11 @@ pub fn sized_button(ui: &mut Ui, text: &str, look: Look, enabled: bool, size: f3
             Look::Primary if enabled => {
                 rich = rich.family(bold_family()).color(ON_COPPER);
                 for (s, fill) in [(&mut w.inactive, COPPER), (&mut w.hovered, COPPER_LIT), (&mut w.active, COPPER_LIT)] { s.weak_bg_fill = fill; s.bg_stroke.color = fill; }
+            }
+            Look::Accent if enabled => {
+                rich = rich.family(bold_family()).color(COPPER_LIT);
+                for s in [&mut w.inactive, &mut w.hovered, &mut w.active] { s.bg_stroke.color = COPPER; }
+                w.inactive.weak_bg_fill = CHOSEN;
             }
             Look::Danger if enabled => { rich = rich.color(RED); w.hovered.weak_bg_fill = Color32::from_rgb(0x46, 0x26, 0x1f); }
             _ => {}

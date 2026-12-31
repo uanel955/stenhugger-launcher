@@ -71,6 +71,7 @@ pub struct App {
     pub finder: Option<Finder>,
     /// Kopien fra før den seneste ændring af mods, og hvad der blev gjort.
     pub undo: Option<(String, String)>,
+    pub advanced: bool,
     pub form: Input,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
@@ -90,7 +91,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false,
             form: Input::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
@@ -134,7 +135,7 @@ impl App {
     }
 
     fn fill_form(&mut self) {
-        if let Some(i) = self.current() { self.form = Input { fabric: i.fabric(), name: i.name, mc: i.mc, memory_mb: i.memory_mb, jvm: i.jvm, java: i.java }; }
+        if let Some(i) = self.current() { self.form = as_input(&i); }
     }
 
     /// Henter tallene i toppanelet og den åbne fane. Svar til en instans, man har forladt, smides væk.
@@ -289,12 +290,12 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        TopBottomPanel::bottom("konto").exact_height(57.0).frame(Frame::new().fill(PANEL)).show_separator_line(false).show_inside(ui, |ui| {
+        TopBottomPanel::bottom("konto").exact_height(64.0).frame(Frame::new().fill(PANEL)).show_separator_line(false).show_inside(ui, |ui| {
             let name = self.eng.state().account.as_ref().map(|a| a.name.clone());
             let (rect, r) = hit(ui, ui.available_size(), name.as_deref().unwrap_or("Ikke logget ind"), None);
             if r.hovered() { ui.painter().rect_filled(rect, 0.0, LIFT); }
             hline(ui, rect);
-            let row = Rect::from_min_size(rect.min + vec2(14.0, 9.0), vec2(rect.width() - 28.0, 20.0));
+            let row = Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(rect.width() - 28.0, 20.0));
             line(ui, row, name.as_deref().unwrap_or("Ikke logget ind"), font(SIZE), INK);
             line(ui, row.translate(vec2(0.0, 19.0)), if name.is_some() { "Microsoft-konto" } else { "Log ind for at spille" }, font(12.5), DIM);
             if r.clicked() { self.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() }); }
@@ -345,60 +346,76 @@ impl App {
         else if r.clicked() { self.select(&i.id); }
     }
 
-    fn footer(&self, ui: &mut Ui, s: &Status) {
+    /// Bjælken nederst: hvad der sker lige nu, og knappen, der starter eller stopper det.
+    fn footer(&mut self, ui: &mut Ui, i: &Instance, s: &Status) {
         let rect = ui.max_rect();
         hline(ui, rect);
-        let color = if s.phase == Phase::Idle { DIM } else { INK };
-        let step = if !s.label.is_empty() { s.label.as_str() } else if s.phase == Phase::Running { "Spillet kører" } else { "Klar" };
-        let mut x = rect.left() + 24.0;
-        let mut put = |text: &str, color| { x += line(ui, Rect::from_min_max(pos2(x, rect.top()), rect.max), text, font(SIZE), color) + 16.0; };
-        put(step, color);
-        if s.total > 0 { put(&meter(s.done as f64 / s.total as f64, 28), PATINA); }
-        let right = if s.total > 0 { if s.files { format!("{} af {} filer", s.done, s.total) } else { format!("{} af {}", mb(s.done), mb(s.total)) } } else if s.phase == Phase::Idle { DISCLAIMER.into() } else { String::new() };
-        let mut job = text::LayoutJob::simple(right, font(12.5), color, (rect.right() - 24.0 - x).max(80.0));
-        job.halign = Align::RIGHT;
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(rect.right() - 24.0, rect.center().y - g.size().y / 2.0), g, color);
+        let (text, look) = match s.phase { Phase::Idle => (if self.logged_in() { "Spil" } else { "Log ind" }, Look::Primary), Phase::Installing => ("Annullér", Look::Plain), Phase::Running => ("Stop", Look::Plain), Phase::Working => ("Vent", Look::Plain) };
+        let size = vec2(136.0, 42.0);
+        let spot = Rect::from_min_size(pos2(rect.right() - 24.0 - size.x, rect.center().y - size.y / 2.0), size);
+        let r = ui.allocate_new_ui(UiBuilder::new().max_rect(spot), |ui| sized_button(ui, text, look, s.phase != Phase::Working, 17.0, size)).inner;
+        if r.clicked() { if s.phase == Phase::Idle { self.play(false, None); } else { self.eng.stop(&i.id); } }
+
+        let step = match s.phase {
+            _ if !s.label.is_empty() => s.label.clone(),
+            Phase::Running => format!("Spillet kører{}", s.used_mb.map(|m| format!(" og bruger {}", gb(m))).unwrap_or_default()),
+            _ if self.logged_in() => "Klar til at spille".into(),
+            _ => "Log ind for at spille".into(),
+        };
+        let left = Rect::from_min_max(rect.min + vec2(24.0, 0.0), pos2(spot.left() - 24.0, rect.bottom()));
+        if s.total == 0 { line(ui, left, &step, font(SIZE), if s.phase == Phase::Idle { DIM } else { INK }); return; }
+        let amount = if s.files { format!("{} af {} filer", s.done, s.total) } else { format!("{} af {}", mb(s.done), mb(s.total)) };
+        let top = Rect::from_min_size(left.min + vec2(0.0, 12.0), vec2(left.width(), 20.0));
+        let w = line(ui, top, &step, font(SIZE), INK);
+        line(ui, Rect::from_min_max(top.min + vec2(w + 16.0, 0.0), top.max), &amount, font(13.0), DIM);
+        let letter = ui.fonts(|f| f.glyph_width(&font(SIZE), '#')).max(1.0);
+        line(ui, top.translate(vec2(0.0, 20.0)), &meter(s.done as f64 / s.total as f64, ((left.width() / letter) as usize).saturating_sub(3).clamp(8, 64)), font(SIZE), PATINA);
     }
 
-    fn header(&mut self, ui: &mut Ui, i: &Instance, s: &Status) {
-        let wide = ui.available_width() > 720.0;
+    /// Én linje med det vigtigste. Resten står på Overblik.
+    fn header(&mut self, ui: &mut Ui, i: &Instance) {
+        let rect = ui.max_rect();
+        let pic = Rect::from_min_size(pos2(rect.left() + 24.0, rect.center().y - 16.0), vec2(32.0, 32.0));
+        ui.painter().image(self.block(&i.id), pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let about = format!("{} · {}", describe(i), gb(i.memory_mb));
+        let wide = ui.fonts(|f| f.layout_no_wrap(about.clone(), font(SIZE), DIM).size().x);
+        let row = Rect::from_min_max(pos2(pic.right() + 14.0, rect.top()), pos2(rect.right() - 24.0, rect.bottom()));
+        line(ui, Rect::from_min_max(pos2(row.right() - wide - 1.0, row.top()), row.max + vec2(4.0, 0.0)), &about, font(SIZE), DIM);
+        let free = row.width() - wide - 24.0;
+        let w = line(ui, Rect::from_min_size(row.min, vec2(free, row.height())), &i.name, bold_font(18.0), INK);
+        if free - w > 110.0 { line(ui, Rect::from_min_size(row.min + vec2(w, 0.0), vec2(free - w, row.height())), "@stenhugger", bold_font(18.0), PATINA); }
+    }
+
+    fn facts_table(&mut self, ui: &mut Ui, i: &Instance) {
         let hw = self.eng.hardware_now();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
-            if wide { ui.image((self.block(&i.id), vec2(144.0, 144.0))); }
-            let width = ui.available_width() - 136.0 - 24.0;
-            ui.allocate_ui_with_layout(vec2(width, 178.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(width);
+            if ui.available_width() > 640.0 { ui.image((self.block(&i.id), vec2(144.0, 144.0))); }
+            ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-                let w = line(ui, Rect::from_min_max(rect.min, rect.max - vec2(120.0, 4.0)), &i.name, bold_font(20.0), INK);
-                line(ui, Rect::from_min_max(rect.min + vec2(w, 0.0), rect.max - vec2(0.0, 4.0)), "@stenhugger", bold_font(20.0), PATINA);
-                ui.painter().extend(Shape::dashed_line(&[rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, DIM), 4.0, 3.0));
-                ui.add_space(7.0);
                 let f = self.facts.as_ref();
                 let more = |o: &Overview| if o.off > 0 { format!("{} ({} slået fra)", o.mods, o.off) } else { o.mods.to_string() };
-                let used = s.used_mb.map(|m| format!(", bruger {}", gb(m))).unwrap_or_default();
                 let bar = hw.as_ref().map(|h| meter(i.memory_mb as f64 / h.ram_mb.max(1) as f64, 16) + " ").unwrap_or_default();
+                let full = hw.as_ref().map(|h| {
+                    let vram = if h.vram_mb > 0 { format!(" med {} GB VRAM", (h.vram_mb as f64 / 1024.0).round()) } else { String::new() };
+                    format!("{} ({} tråde), {}{vram}, {} GB hukommelse, {}", h.cpu, h.threads, h.gpu, (h.ram_mb as f64 / 1024.0).round(), h.os)
+                });
                 for (k, v) in [
                     ("Minecraft", i.mc.clone()),
                     ("Loader", if i.fabric() { format!("Fabric {}", i.loader_version.as_deref().unwrap_or("")) } else { "ingen".into() }),
                     ("Mods", f.map_or("...".into(), more)),
                     ("Java", f.map_or("...".into(), |o| o.java.clone())),
-                    ("Hukommelse", format!("{bar}op til {}{used}", gb(i.memory_mb))),
+                    ("Hukommelse", format!("{bar}op til {}", gb(i.memory_mb))),
                     ("Profil", PROFILES.iter().find(|p| Some(p.id) == i.profile.as_deref()).map_or("ingen valgt", |p| p.name).into()),
                     ("Maskine", hw.as_ref().map_or("...".into(), |h| format!("{}, {}", h.cpu, h.gpu.replace("NVIDIA GeForce ", "")))),
                 ] {
-                    let (rect, r) = ui.allocate_exact_size(vec2(width, 19.5), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 20.5), Sense::hover());
                     line(ui, rect, k, bold_font(SIZE), PATINA);
-                    line(ui, Rect::from_min_max(rect.min + vec2(88.0, 0.0), rect.max), &v, font(SIZE), INK);
+                    line(ui, Rect::from_min_max(rect.min + vec2(96.0, 0.0), rect.max), &v, font(SIZE), INK);
                     r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{k}: {v}")));
+                    if let Some(t) = full.as_ref().filter(|_| k == "Maskine") { r.on_hover_text(t); }
                 }
             });
-            let (text, look) = match s.phase { Phase::Idle => (if self.logged_in() { "Spil" } else { "Log ind" }, Look::Primary), Phase::Installing => ("Annullér", Look::Plain), Phase::Running => ("Stop", Look::Plain), Phase::Working => ("Vent", Look::Plain) };
-            if sized_button(ui, text, look, s.phase != Phase::Working, 17.0, vec2(136.0, 48.0)).clicked() {
-                if s.phase == Phase::Idle { self.play(false, None); } else { self.eng.stop(&i.id); }
-            }
         });
     }
 
@@ -424,7 +441,9 @@ impl App {
         });
     }
 
-    fn overview(&mut self, ui: &mut Ui) {
+    fn overview(&mut self, ui: &mut Ui, i: &Instance) {
+        self.facts_table(ui, i);
+        ui.add_space(16.0);
         heading(ui, "Seneste verdener", INK);
         let facts = self.facts.clone().unwrap_or_default();
         if facts.worlds.is_empty() { hint(ui, if self.facts.is_some() { "Dine verdener dukker op her, når du har spillet." } else { "Læser..." }); }
@@ -450,11 +469,15 @@ impl App {
             }
         });
         if let Some((id, folder)) = start { self.select(&id); if self.status(&id).phase == Phase::Idle { self.play(false, Some(folder)); } }
-        ui.add_space(14.0);
-        heading(ui, "Ydelsestjek", INK);
-        for (ok, text) in &facts.health {
-            ui.horizontal(|ui| { ui.spacing_mut().interact_size.y = 18.0; ui.label(bold(if *ok { "[ OK ]" } else { "[ !! ]" }).color(if *ok { PATINA } else { AMBER })); ui.label(RichText::new(text).color(INK)); });
+        // Kun det, der kræver noget af dig.
+        let bad: Vec<_> = facts.health.iter().filter(|(ok, _)| !ok).collect();
+        if !bad.is_empty() {
+            ui.add_space(16.0);
+            heading(ui, "Værd at rette", INK);
+            for (_, text) in bad { ui.horizontal_wrapped(|ui| { ui.spacing_mut().interact_size.y = 18.0; ui.label(bold("[ !! ]").color(AMBER)); ui.label(RichText::new(text).color(INK)); }); }
         }
+        ui.add_space(24.0);
+        ui.add(Label::new(RichText::new(DISCLAIMER).size(12.5).color(DIM)).wrap());
     }
 
     fn world_icon(&mut self, inst: &str, w: &stenhugger::content::World) -> Option<TextureId> {
@@ -469,17 +492,22 @@ impl App {
 
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         if self.finder.is_some() { self.find_page(ui, i, idle); return; }
+        let mut from_pc = false;
         ui.horizontal_wrapped(|ui| {
-            if button(ui, "Find mods", Look::Primary, true).clicked() { self.open_finder(); }
+            if button(ui, "Find mods", Look::Accent, true).clicked() { self.open_finder(); }
             let checking = matches!(self.updates, Updates::Checking);
-            if button(ui, if checking { "Søger..." } else { "Søg efter opdateringer" }, Look::Plain, idle && !checking).clicked() { self.check_updates(); }
-            if button(ui, "Tilføj fil", Look::Plain, idle).clicked() {
+            if button(ui, if checking { "Søger..." } else { "Opdateringer" }, Look::Plain, idle && !checking).clicked() { self.check_updates(); }
+            ui.menu_button("Mere", |ui| {
+                ui.set_min_width(180.0);
+                if ui.add_enabled(idle, Button::new("Tilføj fil fra pc'en")).clicked() { ui.close_menu(); from_pc = true; }
+                if ui.button("Åbn mappe").clicked() { ui.close_menu(); self.open_folder("mods"); }
+            }).response.on_hover_cursor(CursorIcon::PointingHand);
+            if from_pc {
                 self.act(|e, id| {
                     let files = rfd::FileDialog::new().set_title("Tilføj mods").add_filter("Mods", &["jar"]).pick_files().unwrap_or_default();
                     if files.is_empty() { Ok(String::new()) } else { e.add_mods(id, &files).map(|_| String::new()) }
                 });
             }
-            if button(ui, "Åbn mappe", Look::Plain, true).clicked() { self.open_folder("mods"); }
         });
         self.undo_line(ui, idle);
         self.updates_list(ui, i, idle);
@@ -496,7 +524,11 @@ impl App {
                 let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
                 if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
                 line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Fjern", Look::Danger, idle).clicked() { let f = m.file.clone(); self.act(move |e, id| e.remove_mod(id, &f).map(|_| String::new())); });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| on_hover(ui, rect, &m.file, |ui| {
+                    let r = button(ui, "Fjern", Look::Danger, idle);
+                    if r.clicked() { let f = m.file.clone(); self.act(move |e, id| e.remove_mod(id, &f).map(|_| String::new())); }
+                    r.has_focus()
+                }));
             });
         }
     }
@@ -526,7 +558,7 @@ impl App {
             if !c.missing.is_empty() { hint(ui, &format!("Findes ikke til Minecraft {}: {}.", i.mc, c.missing.join(", "))); }
             if !c.unknown.is_empty() { hint(ui, &format!("Ikke fundet på Modrinth, så dem holder du selv øje med: {}.", c.unknown.join(", "))); }
             ui.horizontal(|ui| {
-                if !c.updates.is_empty() { go = button(ui, &format!("Opdatér {} valgte", picked.len()), Look::Primary, idle && !picked.is_empty()).clicked(); }
+                if !c.updates.is_empty() { go = button(ui, &format!("Opdatér {} valgte", picked.len()), Look::Accent, idle && !picked.is_empty()).clicked(); }
                 hide = button(ui, "Skjul", Look::Plain, true).clicked();
             });
             if !c.updates.is_empty() { hint(ui, "Launcheren tager en kopi først, så du kan fortryde."); }
@@ -617,7 +649,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(8.0);
             for s in SHELVES {
-                let look = if s == f.shelf { Look::Primary } else { Look::Plain };
+                let look = if s == f.shelf { Look::Accent } else { Look::Plain };
                 if button(ui, s.name(), look, true).clicked() && s != f.shelf { f.shelf = s; f.hits.clear(); f.total = None; again = true; }
             }
         });
@@ -656,10 +688,6 @@ impl App {
     }
 
     fn perf_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        hint(ui, &self.eng.hardware_now().map_or("Undersøger maskinen...".into(), |h| {
-            let vram = if h.vram_mb > 0 { format!(" med {} GB VRAM", (h.vram_mb as f64 / 1024.0).round()) } else { String::new() };
-            format!("{} ({} tråde), {}{vram}, {} GB hukommelse, {}", h.cpu, h.threads, h.gpu, (h.ram_mb as f64 / 1024.0).round(), h.os)
-        }));
         let chosen = match &self.planning { Planning::Loading(p) => Some(p.clone()), Planning::Ready { plan, .. } => Some(plan.profile.clone()), Planning::None => i.profile.clone() };
         let columns = if ui.available_width() > 700.0 { 4 } else { 2 };
         let width = (ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32;
@@ -681,8 +709,8 @@ impl App {
         if let Some(u) = &i.undo {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Profilen {} er anvendt. Fortryd sætter mods, config og indstillinger tilbage, som de var før. Verdener røres ikke.", u.profile)).color(INK));
-                if button(ui, "Fortryd", Look::Plain, idle).clicked() { self.act(|e, id| e.undo_plan(id).map(|_| "Profilen er fortrudt.".into())); }
+                ui.label(RichText::new(format!("Profilen {} er anvendt.", u.profile)).color(PATINA));
+                if button(ui, "Fortryd", Look::Plain, idle).on_hover_text("Mods, config og indstillinger bliver som før. Verdener røres ikke.").clicked() { self.act(|e, id| e.undo_plan(id).map(|_| "Profilen er fortrudt.".into())); }
             });
         }
         ui.add_space(4.0);
@@ -696,17 +724,17 @@ impl App {
                     if !plan.changes.iter().any(|c| c.experimental == experimental) { continue; }
                     ui.add_space(4.0);
                     if experimental { heading(ui, "Eksperimentelt", AMBER); hint(ui, "Kan give fejl eller nedbrud. Vælg det kun, hvis du vil prøve dig frem."); } else { heading(ui, "Anbefalet", INK); }
-                    for c in plan.changes.iter().filter(|c| c.experimental == experimental) {
+                    ui.scope(|ui| { ui.spacing_mut().item_spacing.y = 0.0; for c in plan.changes.iter().filter(|c| c.experimental == experimental) {
                         let mut on = picked.contains(&c.id);
-                        let to = if c.details.is_empty() { format!("{} → {}", c.from, c.to) } else { format!("{} linjer", c.details.len()) };
+                        let to = if c.from == "Ikke installeret" { c.to.clone() } else if c.details.is_empty() { format!("{} → {}", c.from, c.to) } else { format!("{} linjer", c.details.len()) };
                         let why = if c.details.is_empty() { c.why.clone() } else { format!("{} {}.", c.why, c.details.join(", ")) };
-                        if choice(ui, &mut on, &c.title, &to, &why, true) {
+                        if suggestion(ui, &mut on, &c.id, &c.title, &to, &why) {
                             if on {
                                 picked.insert(c.id.clone());
                                 for o in &plan.changes { if c.excludes == Some(o.id.as_str()) || o.excludes == Some(c.id.as_str()) { picked.remove(&o.id); } }
                             } else { picked.remove(&c.id); }
                         }
-                    }
+                    } });
                 }
                 ui.add_space(6.0);
                 let mut rest = vec![];
@@ -716,7 +744,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let n = picked.len();
                     let text = match n { 0 => "Ingen ændringer valgt".into(), 1 => "Anvend 1 ændring".into(), n => format!("Anvend {n} ændringer") };
-                    if button(ui, &text, Look::Primary, n > 0 && idle).clicked() { go = Some((plan.clone(), basis.clone(), picked.iter().cloned().collect::<Vec<_>>())); }
+                    if button(ui, &text, Look::Accent, n > 0 && idle).clicked() { go = Some((plan.clone(), basis.clone(), picked.iter().cloned().collect::<Vec<_>>())); }
                     ui.label(dim("Der tages en sikkerhedskopi først."));
                 });
             }
@@ -725,8 +753,10 @@ impl App {
     }
 
     fn backups_tab(&mut self, ui: &mut Ui, idle: bool) {
-        if button(ui, "Tag kopi nu", Look::Primary, idle).clicked() { self.act(|e, id| e.create_backup(id).map(|_| "Kopien er gemt.".into())); }
-        hint(ui, "Launcheren tager selv en kopi, før den ændrer mods eller Minecraft-version. De 15 nyeste automatiske gemmes; dine egne bliver liggende.");
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Tag kopi nu", Look::Accent, idle).clicked() { self.act(|e, id| e.create_backup(id).map(|_| "Kopien er gemt.".into())); }
+            ui.label(dim("Launcheren tager selv en kopi før hver ændring.")).on_hover_text("De 15 nyeste automatiske kopier gemmes. Dem, du selv tager, bliver liggende.");
+        });
         let Some(list) = self.snaps.clone() else { hint(ui, "Læser..."); return };
         if list.is_empty() { hint(ui, "Ingen kopier endnu."); }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -737,8 +767,12 @@ impl App {
                 line(ui, at.translate(vec2(0.0, 20.0)), &format!("{}: {}, {} mods, {} {}, {}", ago(b.at), b.mc, b.mods, b.worlds, if b.worlds == 1 { "verden" } else { "verdener" }, mb(b.bytes)), font(13.0), DIM);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let older = self.current().is_some_and(|i| i.mc != b.mc);
-                    if button(ui, "Slet", Look::Danger, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::DeleteBackup(b.clone()), check: false }); }
-                    if button(ui, "Gendan", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Restore(b.clone()), check: older && b.worlds > 0 }); }
+                    on_hover(ui, rect, &b.id, |ui| {
+                        let (del, back) = (button(ui, "Slet", Look::Danger, idle), button(ui, "Gendan", Look::Plain, idle));
+                        if del.clicked() { self.dialog = Some(Dialog::Ask { what: Ask::DeleteBackup(b.clone()), check: false }); }
+                        if back.clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Restore(b.clone()), check: older && b.worlds > 0 }); }
+                        del.has_focus() || back.has_focus()
+                    });
                 });
             });
         }
@@ -754,34 +788,43 @@ impl App {
             versions_box(ui, "opsaetning-mc", &self.versions, &mut self.form.mc, Some(&i.mc), false, half);
             loader_box(ui, "opsaetning-loader", &mut self.form.fabric, half);
         });
-        let hw = self.eng.hardware_now();
-        let name = |j: &stenhugger::system::Java| format!("Java {} · {}", j.version, j.exe.display());
-        let javas = hw.as_ref().map(|h| h.javas.clone()).unwrap_or_default();
-        let shown = if self.form.java == "auto" { "Automatisk (anbefalet)".into() } else { javas.iter().find(|j| j.exe.to_string_lossy() == self.form.java).map(&name).unwrap_or(if hw.is_some() { "Ikke længere installeret" } else { "Undersøger..." }.into()) };
-        ui.vertical(|ui| {
-            ui.label(dim("Java"));
-            ComboBox::from_id_salt("java").width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.form.java, "auto".into(), "Automatisk (anbefalet)");
-                for j in &javas { ui.selectable_value(&mut self.form.java, j.exe.to_string_lossy().into_owned(), name(j)); }
-            });
-        });
         ui.vertical(|ui| {
             ui.horizontal(|ui| { ui.label(dim("Hukommelse")); ui.label(bold(gb(self.form.memory_mb)).color(INK)); });
             ui.spacing_mut().slider_width = width;
             ui.add(Slider::new(&mut self.form.memory_mb, 1024..=self.eng.max_mb).step_by(512.0).show_value(false).trailing_fill(true));
         });
-        field(ui, "Ekstra Java-argumenter", &mut self.form.jvm, "Tomt bruger Minecrafts egne", width);
         ui.add_space(4.0);
+        if button(ui, if self.advanced { "- Avanceret" } else { "+ Avanceret" }, Look::Plain, true).clicked() { self.advanced = !self.advanced; }
+        if self.advanced {
+            let hw = self.eng.hardware_now();
+            let name = |j: &stenhugger::system::Java| format!("Java {} · {}", j.version, j.exe.display());
+            let javas = hw.as_ref().map(|h| h.javas.clone()).unwrap_or_default();
+            let shown = if self.form.java == "auto" { "Automatisk (anbefalet)".into() } else { javas.iter().find(|j| j.exe.to_string_lossy() == self.form.java).map(&name).unwrap_or(if hw.is_some() { "Ikke længere installeret" } else { "Undersøger..." }.into()) };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(dim("Java"));
+                ComboBox::from_id_salt("java").width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.form.java, "auto".into(), "Automatisk (anbefalet)");
+                    for j in &javas { ui.selectable_value(&mut self.form.java, j.exe.to_string_lossy().into_owned(), name(j)); }
+                });
+            });
+            field(ui, "Ekstra Java-argumenter", &mut self.form.jvm, "Tomt bruger Minecrafts egne", width);
+            ui.horizontal(|ui| {
+                if button(ui, "Eksportér", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Export, check: false }); }
+                if button(ui, "Reparér filer", Look::Plain, idle).clicked() { self.play(true, None); }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Slet instans", Look::Danger, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Delete, check: false }); });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(dim("Åbn mappe:"));
+                for (name, dir) in FOLDERS { if link(ui, name).clicked() { self.open_folder(dir); } }
+            });
+        }
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if button(ui, "Gem ændringer", Look::Primary, idle).clicked() { let f = self.form.clone(); self.act(move |e, id| e.update_instance(id, &f)); }
-            if button(ui, "Klon", Look::Plain, idle).clicked() { self.act(|e, id| e.clone_instance(id).map(|c| format!("{} er oprettet.", c.name))); }
-            if button(ui, "Eksportér", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Export, check: false }); }
-            if button(ui, "Reparér filer", Look::Plain, idle).clicked() { self.play(true, None); }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Slet", Look::Danger, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Delete, check: false }); });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(dim("Åbn mappe:"));
-            for (name, dir) in FOLDERS { if link(ui, name).clicked() { self.open_folder(dir); } }
+            // Lyser først op, når der er noget at gemme.
+            let changed = self.form != as_input(i);
+            if button(ui, "Gem ændringer", Look::Accent, idle && changed).clicked() { let f = self.form.clone(); self.act(move |e, id| e.update_instance(id, &f)); }
+            if button(ui, "Klon", Look::Plain, idle).on_hover_text("Lav en uafhængig kopi af instansen").clicked() { self.act(|e, id| e.clone_instance(id).map(|c| format!("{} er oprettet.", c.name))); }
         });
     }
 
@@ -797,8 +840,8 @@ impl App {
         let s = self.status(&i.id);
         let idle = s.phase == Phase::Idle;
         let plain = |fill| Frame::new().fill(fill);
-        TopBottomPanel::bottom("fremskridt").exact_height(57.0).frame(plain(PANEL)).show_separator_line(false).show_inside(ui, |ui| self.footer(ui, &s));
-        TopBottomPanel::top("top").frame(plain(PAPER).inner_margin(Margin::symmetric(24, 18))).show_separator_line(false).show_inside(ui, |ui| self.header(ui, i, &s));
+        TopBottomPanel::bottom("fremskridt").exact_height(64.0).frame(plain(PANEL)).show_separator_line(false).show_inside(ui, |ui| self.footer(ui, i, &s));
+        TopBottomPanel::top("top").exact_height(60.0).frame(plain(PAPER)).show_separator_line(false).show_inside(ui, |ui| self.header(ui, i));
         let banner = |ui: &mut Ui, id: &'static str, fill, text: RichText| { TopBottomPanel::top(id).frame(Frame::new().fill(fill).inner_margin(Margin::symmetric(24, 7))).show_separator_line(false).show_inside(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(text).wrap()); }); };
         if let Some(e) = &s.error { banner(ui, "fejl", Color32::from_rgb(0x46, 0x26, 0x1f), RichText::new(format!("fejl: {e}")).color(Color32::from_rgb(0xff, 0xd3, 0xc8))); }
         else if !self.notice.is_empty() { banner(ui, "besked", Color32::from_rgb(0x21, 0x42, 0x3b), RichText::new(&self.notice).color(Color32::from_rgb(0xd3, 0xf2, 0xe8))); }
@@ -806,10 +849,11 @@ impl App {
         let log = self.tab == Tab::Log;
         CentralPanel::default().frame(plain(if log { PANEL } else { PAPER })).show_inside(ui, |ui| {
             ScrollArea::vertical().id_salt((&i.id, self.tab as u8)).auto_shrink(false).stick_to_bottom(log).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 24, right: 24, top: 18, bottom: 24 }).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 24, right: 24, top: 24, bottom: 28 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 10.0;
                     match self.tab {
-                        Tab::Overview => self.overview(ui),
+                        Tab::Overview => self.overview(ui, i),
                         Tab::Mods => self.mods_tab(ui, i, idle),
                         Tab::Perf => self.perf_tab(ui, i, idle),
                         Tab::Backups => self.backups_tab(ui, idle),
@@ -1020,6 +1064,47 @@ impl App {
         self.phases = now;
         if ended { self.refresh(); }
     }
+}
+
+fn as_input(i: &Instance) -> Input { Input { fabric: i.fabric(), name: i.name.clone(), mc: i.mc.clone(), memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() } }
+
+/// Knapper, der først ses, når musen er over rækken, eller tastaturet står på en af dem. `f` svarer på det sidste.
+fn on_hover(ui: &mut Ui, row: Rect, key: &str, f: impl FnOnce(&mut Ui) -> bool) {
+    let id = Id::new(("ved-mus", key));
+    let focused = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    ui.scope(|ui| {
+        if !focused && !ui.rect_contains_pointer(row) { ui.set_opacity(0.0); }
+        let now = f(ui);
+        ui.data_mut(|d| d.insert_temp(id, now));
+    });
+}
+
+/// Et forslag på én linje. Plusset folder hele forklaringen ud.
+fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, name: &str, right: &str, why: &str) -> bool {
+    let id = Id::new(("forslag", key));
+    let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let width = ui.available_width();
+    let (rect, r) = hit(ui, vec2(width - 34.0, 34.0), &format!("{name}. {why}"), Some(*on));
+    let (more, m) = { let spot = Rect::from_min_size(rect.right_top(), vec2(34.0, 34.0)); (spot, ui.interact(spot, id, Sense::click())) };
+    m.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, format!("Forklaring til {name}")));
+    let all = rect.union(more);
+    if ui.rect_contains_pointer(all) { ui.painter().rect_filled(all, 0.0, PANEL); }
+    hline(ui, all);
+    draw_check(ui, Rect::from_min_size(rect.min + vec2(6.0, 9.0), vec2(16.0, 16.0)), *on, true);
+    let side = ui.fonts(|f| f.layout_no_wrap(right.into(), font(13.0), PATINA).size().x).min(width * 0.45);
+    let text = Rect::from_min_max(rect.min + vec2(34.0, 0.0), pos2(rect.right() - side - 20.0, rect.bottom()));
+    let w = line(ui, text, name, bold_font(SIZE), INK);
+    let short = why.split_inclusive(". ").next().unwrap_or("").trim();
+    if !open && text.width() - w > 120.0 { line(ui, Rect::from_min_max(text.min + vec2(w + 14.0, 0.0), text.max), short, font(13.0), DIM); }
+    line(ui, Rect::from_min_max(pos2(rect.right() - side - 6.0, rect.top()), rect.max), right, font(13.0), PATINA);
+    line(ui, more.translate(vec2(13.0, 0.0)), if open { "-" } else { "+" }, bold_font(SIZE), if m.hovered() { COPPER_LIT } else { DIM });
+    focus_ring(ui, &m);
+    if m.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if open { "Skjul forklaringen" } else { "Vis hele forklaringen" }).clicked() { open = !open; ui.data_mut(|d| d.insert_temp(id, open)); }
+    if open {
+        Frame::new().inner_margin(Margin { left: 34, right: 34, top: 0, bottom: 10 }).show(ui, |ui| { ui.set_width(ui.available_width()); ui.add(Label::new(RichText::new(why).size(13.0).color(DIM)).wrap()); });
+    }
+    if r.clicked() { *on = !*on; }
+    r.clicked()
 }
 
 fn side_title(ui: &mut Ui, text: &str) {

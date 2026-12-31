@@ -74,6 +74,7 @@ impl Script {
             ("4-kopier", None, tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
             ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
             ("5-opsaetning", None, tab(Tab::Setup), now()),
+            ("5-avanceret", None, Box::new(|a| { a.advanced = true; a.form.memory_mb = 6144; }), now()),
             ("6-log", None, Box::new(move |a| {
                 a.dialog = None;
                 let i = id(a);
