@@ -43,6 +43,7 @@ pub struct Instance {
     #[serde(default)] pub created: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub last_played: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub undo: Option<Undo>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub favorite: bool,
     /// Felter, en anden udgave af launcheren har skrevet, går ikke tabt.
     #[serde(flatten)] pub other: Map<String, Value>,
 }
@@ -265,6 +266,9 @@ impl Engine {
         })
     }
 
+    /// Ændrer kun listen, så det må også ske, mens spillet kører.
+    pub fn set_favorite(&self, id: &str, on: bool) -> Res<()> { self.edit(id, |i| i.favorite = on) }
+
     pub fn delete_instance(&self, id: &str) -> Res<()> {
         self.exclusive(id, "Sletter", |_| {
             let dir = self.game_dir(id);
@@ -280,7 +284,7 @@ impl Engine {
     pub fn clone_instance(&self, id: &str) -> Res<Instance> {
         self.exclusive(id, "Kopierer instansen", |inst| {
             let name = format!("{} (kopi)", inst.name.chars().take(32).collect::<String>());
-            let copy = Instance { id: new_id(), name, created: now_ms(), undo: None, last_played: None, ..inst };
+            let copy = Instance { id: new_id(), name, created: now_ms(), undo: None, last_played: None, favorite: false, ..inst };
             let to = self.game_dir(&copy.id);
             if let Err(e) = copy_dir(&self.game_dir(id), &to) { let _ = fs::remove_dir_all(&to); return Err(e); }
             self.add(copy)

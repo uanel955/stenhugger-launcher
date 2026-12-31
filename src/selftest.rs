@@ -34,9 +34,12 @@ pub fn prepare_home() {
         if i == 0 { std::fs::write(d.join("icon.png"), include_bytes!("../assets/icon.png")).unwrap(); }
     }
     std::fs::write(dir.join("options.txt"), "renderDistance:32\nmaxFps:120\nenableVsync:true\nparticles:2\nentityShadows:true\nbiomeBlendRadius:2\nsimulationDistance:12\n").unwrap();
+    for n in 1..=9 { make(&format!("Server {n}"), "1.21.11", true, 4096); }
     e.create_backup(&a).unwrap();
     e.toggle_mod(&a, "zoomer.jar", false).unwrap();
     let mut list = stenhugger::files::read_json(&home.join("instances.json")).unwrap();
+    list[0]["favorite"] = true.into();
+    list[1]["favorite"] = true.into();
     list[2]["lastPlayed"] = now_ms().into();
     list[2]["loaderVersion"] = "0.18.4".into();
     list[2]["profile"] = "balanced".into();

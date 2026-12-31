@@ -29,7 +29,11 @@ fn main() {
     let shots = std::env::args().skip_while(|a| a != "--selftest").nth(1).map(std::path::PathBuf::from);
     #[cfg(feature = "selftest")]
     if shots.is_some() { selftest::prepare_home(); }
-    if !first_instance() { return; }
+    #[cfg(feature = "selftest")]
+    let separate = shots.is_some(); // har sin egen datamappe og må køre ved siden af brugerens
+    #[cfg(not(feature = "selftest"))]
+    let separate = false;
+    if !separate && !first_instance() { return; }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Stenhugger").with_inner_size([1120.0, 740.0]).with_min_inner_size([820.0, 560.0]).with_icon(icon),

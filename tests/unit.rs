@@ -227,6 +227,10 @@ fn klon_mods_og_gendannelse_gennem_motoren() {
     e.add_mods(&i.id, &[jar]).unwrap();
     assert_eq!(e.mods(&i.id)[0].name, "Min mod");
     let copy = e.clone_instance(&i.id).unwrap();
+    // Favoritter huskes, men følger ikke med over i en klon.
+    e.set_favorite(&i.id, true).unwrap();
+    assert!(engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap().instance(&i.id).unwrap().favorite);
+    assert!(!e.clone_instance(&i.id).unwrap().favorite);
     e.toggle_mod(&i.id, "min mod.jar", false).unwrap();
     assert_eq!((e.mods(&i.id)[0].enabled, e.mods(&copy.id)[0].enabled), (false, true)); // klonen er uafhængig
     let first = e.backups(&i.id).unwrap().pop().unwrap();
