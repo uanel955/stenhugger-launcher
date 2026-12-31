@@ -1,6 +1,7 @@
 //! Stenhuggers motor. Kender intet til brugerfladen, som ligger i app.rs.
 pub mod auth;
 pub mod backup;
+pub mod catalog;
 pub mod content;
 pub mod engine;
 pub mod features;

@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use stenhugger::backup::{Settings, Summary};
+use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
 use stenhugger::content::Mod;
 use stenhugger::engine::{home, Engine, Input, Instance, Overview, Phase, Status};
 use stenhugger::features::{self, Offer, ON_SCREEN};
@@ -24,6 +26,7 @@ const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Sk
 pub enum Ask { Delete, Export, Restore(Summary), DeleteBackup(Summary) }
 
 pub enum Dialog {
+    Add { plan: Adding, basis: Settings },
     Create { name: String, mc: String, fabric: bool, all: bool, error: String },
     Login { code: Option<String>, busy: bool, error: String },
     Ask { what: Ask, check: bool },
@@ -31,6 +34,18 @@ pub enum Dialog {
 
 #[derive(Default)]
 pub enum Planning { #[default] None, Loading(String), Ready { plan: Plan, basis: Settings, picked: HashSet<String> } }
+
+#[derive(Default)]
+pub enum Updates { #[default] None, Checking, Ready { check: Check, basis: Settings, picked: HashSet<String> } }
+
+/// Hvor længe der ventes, efter man er holdt op med at skrive, før der søges.
+const TYPING: Duration = Duration::from_millis(350);
+
+#[derive(Default)]
+pub struct Finder {
+    pub query: String, pub shelf: Shelf, pub hits: Vec<Hit>, pub installed: HashSet<String>, pub busy: bool, pub preparing: Option<String>,
+    total: Option<u64>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
+}
 
 #[derive(Default)]
 pub struct Welcome {
@@ -52,6 +67,10 @@ pub struct App {
     pub mods: Option<Vec<Mod>>,
     pub snaps: Option<Vec<Summary>>,
     pub planning: Planning,
+    pub updates: Updates,
+    pub finder: Option<Finder>,
+    /// Kopien fra før den seneste ændring af mods, og hvad der blev gjort.
+    pub undo: Option<(String, String)>,
     pub form: Input,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
@@ -71,7 +90,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None,
             form: Input::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
@@ -108,7 +127,7 @@ impl App {
     pub fn select(&mut self, id: &str) {
         if self.welcome.making { return; }
         self.welcome.open = false;
-        if !self.is(id) { self.notice.clear(); self.planning = Planning::None; self.facts = None; self.mods = None; self.snaps = None; }
+        if !self.is(id) { self.notice.clear(); self.planning = Planning::None; self.facts = None; self.mods = None; self.snaps = None; self.updates = Updates::None; self.finder = None; self.undo = None; }
         self.selected = Some(id.into());
         self.fill_form();
         self.refresh();
@@ -143,7 +162,9 @@ impl App {
     pub fn show_tab(&mut self, t: Tab) { self.tab = t; self.notice.clear(); self.refresh(); }
 
     /// Kører en ændring af den valgte instans og viser resultatet.
-    fn act(&mut self, work: impl FnOnce(&Engine, &str) -> Res<String> + Send + 'static) {
+    fn act(&mut self, work: impl FnOnce(&Engine, &str) -> Res<String> + Send + 'static) { self.act_then(work, |a, text| a.notice = text); }
+
+    fn act_then<T: Send + 'static>(&mut self, work: impl FnOnce(&Engine, &str) -> Res<T> + Send + 'static, done: impl FnOnce(&mut App, T) + Send + 'static) {
         let Some(id) = self.selected.clone() else { return };
         self.notice.clear();
         self.eng.set_error(&id, None);
@@ -151,11 +172,22 @@ impl App {
         self.job(move |e| work(e, &id), move |a, r| {
             if let Err(e) = &r { a.eng.set_error(&me, Some(e.clone())); }
             if !a.is(&me) { return; }
-            a.notice = r.unwrap_or_default();
+            // Forslag og fortryd gjaldt instansen, som den så ud før.
+            a.undo = None;
+            a.updates = Updates::None;
+            if let Ok(v) = r { done(a, v); }
+            if a.finder.is_some() { a.load_installed(); }
             a.planning = Planning::None;
             a.fill_form();
             a.refresh();
         });
+    }
+
+    /// Ændrer intet, så forslag og fortryd bliver stående.
+    fn open_folder(&self, sub: &'static str) {
+        let Some(id) = self.selected.clone() else { return };
+        let me = id.clone();
+        self.job(move |e| e.open_folder(&id, sub), move |a, r| if let Err(e) = r { a.eng.set_error(&me, Some(e)); });
     }
 
     fn logged_in(&self) -> bool { self.eng.state().account.is_some() }
@@ -164,6 +196,7 @@ impl App {
         if !self.logged_in() { self.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() }); return; }
         let Some(id) = self.selected.clone() else { return };
         self.notice.clear();
+        self.undo = None; // spillet skriver selv i config og indstillinger
         let me = id.clone();
         self.job(move |e| e.play(&id, repair, world.as_deref()), move |a, r| if let Err(e) = r { a.eng.set_error(&me, Some(e)) });
     }
@@ -414,18 +447,24 @@ impl App {
     }
 
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        ui.horizontal(|ui| {
-            if button(ui, "Tilføj mods", Look::Primary, idle).clicked() {
+        if self.finder.is_some() { self.find_page(ui, i, idle); return; }
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Find mods", Look::Primary, true).clicked() { self.open_finder(); }
+            let checking = matches!(self.updates, Updates::Checking);
+            if button(ui, if checking { "Søger..." } else { "Søg efter opdateringer" }, Look::Plain, idle && !checking).clicked() { self.check_updates(); }
+            if button(ui, "Tilføj fil", Look::Plain, idle).clicked() {
                 self.act(|e, id| {
                     let files = rfd::FileDialog::new().set_title("Tilføj mods").add_filter("Mods", &["jar"]).pick_files().unwrap_or_default();
                     if files.is_empty() { Ok(String::new()) } else { e.add_mods(id, &files).map(|_| String::new()) }
                 });
             }
-            if button(ui, "Åbn mappe", Look::Plain, true).clicked() { self.act(|e, id| e.open_folder(id, "mods").map(|_| String::new())); }
+            if button(ui, "Åbn mappe", Look::Plain, true).clicked() { self.open_folder("mods"); }
         });
+        self.undo_line(ui, idle);
+        self.updates_list(ui, i, idle);
         let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
         if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Vælg Fabric under Opsætning."); }
-        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tilføj .jar-filer, eller lad fanen Ydelse foreslå nogle."); }
+        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller lad fanen Ydelse foreslå nogle."); }
         ui.spacing_mut().item_spacing.y = 0.0;
         for m in &mods {
             row(ui, 40.0, |ui, rect| {
@@ -439,6 +478,160 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Fjern", Look::Danger, idle).clicked() { let f = m.file.clone(); self.act(move |e, id| e.remove_mod(id, &f).map(|_| String::new())); });
             });
         }
+    }
+
+    /// "Zoomify er tilføjet. [Fortryd]", indtil man laver noget andet ved instansen.
+    fn undo_line(&mut self, ui: &mut Ui, idle: bool) {
+        let Some((snap, text)) = self.undo.clone() else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(text).color(PATINA));
+            if button(ui, "Fortryd", Look::Plain, idle).clicked() { self.act(move |e, id| e.restore_backup(id, &snap, false).map(|_| "Ændringen er fortrudt.".into())); }
+        });
+    }
+
+    fn updates_list(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        let mut go = false;
+        let mut hide = false;
+        if let Updates::Ready { check: c, picked, .. } = &mut self.updates {
+            heading(ui, "Opdateringer", INK);
+            if c.updates.is_empty() { hint(ui, "Der er ingen nyere udgaver at hente."); }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for u in &c.updates {
+                    let mut on = picked.contains(&u.project);
+                    if choice(ui, &mut on, &u.name, &format!("{} → {}", u.from, u.to), &u.about, idle) { if on { picked.insert(u.project.clone()); } else { picked.remove(&u.project); } }
+                }
+            });
+            if !c.missing.is_empty() { hint(ui, &format!("Findes ikke til Minecraft {}: {}.", i.mc, c.missing.join(", "))); }
+            if !c.unknown.is_empty() { hint(ui, &format!("Ikke fundet på Modrinth, så dem holder du selv øje med: {}.", c.unknown.join(", "))); }
+            ui.horizontal(|ui| {
+                if !c.updates.is_empty() { go = button(ui, &format!("Opdatér {} valgte", picked.len()), Look::Primary, idle && !picked.is_empty()).clicked(); }
+                hide = button(ui, "Skjul", Look::Plain, true).clicked();
+            });
+            if !c.updates.is_empty() { hint(ui, "Launcheren tager en kopi først, så du kan fortryde."); }
+            ui.add_space(8.0);
+        }
+        if hide { self.updates = Updates::None; }
+        if go {
+            if let Updates::Ready { check, basis, picked } = std::mem::take(&mut self.updates) {
+                let chosen: Vec<_> = check.updates.into_iter().filter(|u| picked.contains(&u.project)).collect();
+                let text = if chosen.len() == 1 { format!("{} er opdateret.", chosen[0].name) } else { format!("{} mods er opdateret.", chosen.len()) };
+                self.act_then(move |e, id| e.apply_updates(id, &chosen, &basis), move |a, snap| a.undo = Some((snap, text)));
+            }
+        }
+    }
+
+    fn check_updates(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        self.updates = Updates::Checking;
+        self.notice.clear();
+        self.eng.set_error(&id, None);
+        let me = id.clone();
+        self.job(move |e| e.check_updates(&id), move |a, r| {
+            if !a.is(&me) || !matches!(a.updates, Updates::Checking) { return; }
+            a.updates = match r {
+                Ok((check, basis)) => { let picked = check.updates.iter().map(|u| u.project.clone()).collect(); Updates::Ready { check, basis, picked } }
+                Err(e) => { a.eng.set_error(&me, Some(e)); Updates::None }
+            };
+        });
+    }
+
+    /* ---------- Find mods ---------- */
+
+    pub fn open_finder(&mut self) {
+        self.finder = Some(Finder { focus: true, ..Default::default() });
+        self.load_installed();
+        self.search(false);
+    }
+
+    fn load_installed(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        let me = id.clone();
+        self.job(move |e| e.installed(&id), move |a, r| if a.is(&me) { if let (Some(f), Ok(l)) = (&mut a.finder, r) { f.installed = l; } });
+    }
+
+    /// `more` henter næste side; ellers begynder søgningen forfra.
+    pub fn search(&mut self, more: bool) {
+        let (Some(id), Some(f)) = (self.selected.clone(), &mut self.finder) else { return };
+        f.typed = None;
+        f.seq += 1;
+        f.busy = true;
+        f.error.clear();
+        let (seq, query, shelf, offset) = (f.seq, f.query.clone(), f.shelf, if more { f.hits.len() } else { 0 });
+        self.job(move |e| e.find(&id, &query, shelf, offset), move |a, r| {
+            // Et svar på en søgning, der siden er ændret, bruges ikke.
+            let Some(f) = a.finder.as_mut().filter(|f| f.seq == seq) else { return };
+            f.busy = false;
+            match r {
+                Ok((hits, total)) => {
+                    if offset == 0 { f.hits.clear(); }
+                    for h in hits { if !f.hits.iter().any(|o| o.project == h.project) { f.hits.push(h); } }
+                    f.more = offset + PAGE < total as usize;
+                    f.total = Some(total);
+                }
+                Err(e) => f.error = e,
+            }
+        });
+    }
+
+    pub fn ask_add(&mut self, hit: Hit) {
+        let (Some(id), Some(f)) = (self.selected.clone(), &mut self.finder) else { return };
+        f.preparing = Some(hit.project.clone());
+        f.error.clear();
+        let (me, shelf, project) = (id.clone(), f.shelf, hit.project.clone());
+        self.job(move |e| e.prepare_add(&id, &hit, shelf), move |a, r| {
+            if !a.is(&me) { return; }
+            let Some(f) = a.finder.as_mut().filter(|f| f.preparing.as_ref() == Some(&project)) else { return };
+            f.preparing = None;
+            match r { Ok((plan, basis)) => if a.dialog.is_none() { a.dialog = Some(Dialog::Add { plan, basis }); }, Err(e) => f.error = e }
+        });
+    }
+
+    fn find_page(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        let (mut back, mut again, mut more, mut add) = (false, false, false, None);
+        self.undo_line(ui, idle);
+        let Some(f) = &mut self.finder else { return };
+        ui.horizontal(|ui| {
+            back = button(ui, "Tilbage", Look::Plain, true).clicked();
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(8.0);
+            for s in SHELVES {
+                let look = if s == f.shelf { Look::Primary } else { Look::Plain };
+                if button(ui, s.name(), look, true).clicked() && s != f.shelf { f.shelf = s; f.hits.clear(); f.total = None; again = true; }
+            }
+        });
+        let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(f32::INFINITY).hint_text(format!("Søg efter {} til Minecraft {}", f.shelf.name().to_lowercase(), i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
+        if std::mem::take(&mut f.focus) { r.request_focus(); }
+        if r.changed() { f.typed = Some(Instant::now()); }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { again = true; }
+        if let Some(t) = f.typed { if t.elapsed() > TYPING { again = true; } else { ui.ctx().request_repaint_after(TYPING); } }
+        if !f.error.is_empty() { ui.add(Label::new(RichText::new(f.error.as_str()).color(RED)).wrap()); }
+        match f.total {
+            _ if f.busy && f.hits.is_empty() => hint(ui, "Søger..."),
+            Some(0) => hint(ui, &format!("Ingen {} passer til søgningen og Minecraft {}.", f.shelf.name().to_lowercase(), i.mc)),
+            Some(_) if f.query.trim().is_empty() => hint(ui, &format!("Mest hentede på Modrinth til Minecraft {}. Intet bliver hentet, før du har set, hvad der følger med.", i.mc)),
+            _ => {}
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for h in &f.hits {
+            row(ui, 56.0, |ui, rect| {
+                let text = Rect::from_min_max(rect.min + vec2(6.0, 8.0), pos2(rect.right() - 128.0, rect.top() + 28.0));
+                let count = format!("{} hentet", count(h.downloads));
+                let side = ui.fonts(|f| f.layout_no_wrap(count.clone(), font(13.0), DIM).size().x);
+                let w = line(ui, Rect::from_min_max(text.min, text.max - vec2(side + 14.0, 0.0)), &h.title, bold_font(SIZE), INK);
+                line(ui, Rect::from_min_max(text.min + vec2(w + 10.0, 0.0), text.max - vec2(side + 14.0, 0.0)), &format!("af {}", h.author), font(13.0), DIM);
+                line(ui, Rect::from_min_max(pos2(text.right() - side, text.top()), text.max + vec2(4.0, 0.0)), &count, font(13.0), DIM);
+                line(ui, text.translate(vec2(0.0, 20.0)), &h.about, font(13.0), DIM);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if f.installed.contains(&h.project) { ui.label(RichText::new("[ OK ]").color(PATINA)).on_hover_text("Ligger allerede i instansen"); }
+                    else if f.preparing.as_ref() == Some(&h.project) { ui.label(dim("Ser efter...")); }
+                    else { ui.push_id(&h.project, |ui| if button(ui, "Tilføj", Look::Plain, idle && f.preparing.is_none()).on_hover_text(format!("Se, hvad {} trækker med sig", h.title)).clicked() { add = Some(h.clone()); }); }
+                });
+            });
+        }
+        if f.more && !f.hits.is_empty() { ui.add_space(10.0); more = button(ui, if f.busy { "Henter..." } else { "Vis flere" }, Look::Plain, !f.busy).clicked(); }
+        if back { self.finder = None; self.refresh(); } else if again || more { self.search(more && !again); }
+        if let Some(h) = add { self.ask_add(h); }
     }
 
     fn perf_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
@@ -567,7 +760,7 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(dim("Åbn mappe:"));
-            for (name, dir) in FOLDERS { if link(ui, name).clicked() { self.act(move |e, id| e.open_folder(id, dir).map(|_| String::new())); } }
+            for (name, dir) in FOLDERS { if link(ui, name).clicked() { self.open_folder(dir); } }
         });
     }
 
@@ -685,6 +878,7 @@ impl App {
         let account = self.eng.state().account.as_ref().map(|a| a.name.clone());
         let title = match &d {
             Dialog::Create { .. } => "Ny instans".into(),
+            Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
             Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into() },
         };
@@ -696,6 +890,24 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 ui.set_width(442.0);
                 match &mut d {
+                    Dialog::Add { plan, basis } => {
+                        hint(ui, "Det her sker, når du siger ja:");
+                        ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            if plan.fabric { ui.label(RichText::new("Instansen skifter til Fabric, som mods kræver.").color(INK)); }
+                            for x in &plan.items { ui.horizontal_wrapped(|ui| { ui.label(bold("+").color(PATINA)); ui.label(bold(x.title.as_str()).color(INK)); ui.label(dim(x.what.as_str())); }); }
+                            for n in &plan.notes { ui.add_space(4.0); ui.add(Label::new(RichText::new(n.as_str()).color(AMBER)).wrap()); }
+                        });
+                        hint(ui, "Launcheren tager en kopi først, så du kan fortryde. Verdener røres ikke.");
+                        ui.horizontal(|ui| {
+                            if button(ui, "Tilføj", Look::Primary, true).clicked() {
+                                close = true;
+                                let (plan, basis) = (plan.clone(), basis.clone());
+                                then = Some(Box::new(move |a| { let text = format!("{} er tilføjet.", plan.title); a.act_then(move |e, id| e.add_found(id, &plan, &basis), move |a, snap| a.undo = Some((snap, text))); }));
+                            }
+                            close |= button(ui, "Annullér", Look::Plain, true).clicked();
+                        });
+                    }
                     Dialog::Create { name, mc, fabric, all, error } => {
                         field(ui, "Navn", name, "Fx Overlevelse", 442.0);
                         let keep = mc.clone();
@@ -787,6 +999,11 @@ impl App {
         self.phases = now;
         if ended { self.refresh(); }
     }
+}
+
+fn count(n: u64) -> String {
+    if n >= 1_000_000 { return format!("{:.1} mio.", n as f64 / 1e6).replace('.', ",").replace(" mio,", " mio."); }
+    if n >= 1000 { format!("{}.{:03}", n / 1000, n % 1000) } else { n.to_string() }
 }
 
 fn describe(i: &Instance) -> String { format!("{}{}", i.mc, if i.fabric() { " med Fabric" } else { "" }) }

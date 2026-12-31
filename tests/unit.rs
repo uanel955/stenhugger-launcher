@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use stenhugger::backup::{Backups, Make, Settings};
 use stenhugger::files::*;
 use stenhugger::version::*;
-use stenhugger::{content, engine, features, install, launch, optimize, system};
+use stenhugger::{catalog, content, engine, features, install, launch, optimize, system};
 
 struct Tmp(PathBuf);
 impl Tmp { fn new() -> Self { let p = std::env::temp_dir().join(format!("sh-{}", new_id())); fs::create_dir_all(&p).unwrap(); Tmp(p) } }
@@ -249,4 +249,37 @@ fn loginnoegler_er_krypterede() {
 fn registreringsdatabasen() {
     let t = "\r\nHKEY_LOCAL_MACHINE\\X\\0001\r\n    DriverDesc    REG_SZ    NVIDIA GeForce RTX 4060\r\n\r\nHKEY_LOCAL_MACHINE\\X\\0002\r\n    Andet    REG_SZ    x\r\n";
     assert_eq!(system::parse_reg(t, "DriverDesc"), [("HKEY_LOCAL_MACHINE\\X\\0001".to_string(), "NVIDIA GeForce RTX 4060".to_string())]);
+}
+
+#[test]
+fn opdateringer_respekterer_faste_krav() {
+    let v = |p: &str, id: &str, date: &str, pin: Option<(&str, &str)>| json!({ "project_id": p, "id": id, "date_published": date, "dependencies": pin.map(|(p, v)| json!([{ "project_id": p, "version_id": v, "dependency_type": "required" }])).unwrap_or(json!([])) });
+    let (old, new) = (v("a", "a1", "2026-01-01", None), v("a", "a2", "2026-02-01", None));
+    assert!(catalog::newer(&old, &new, true) && !catalog::newer(&new, &old, true));
+    assert!(catalog::newer(&new, &old, false)); // den nuværende passer slet ikke til spillet
+    assert!(!catalog::newer(&old, &old, false));
+
+    let up = |v: &Value| catalog::Update { project: v["project_id"].as_str().unwrap().into(), name: String::new(), from: String::new(), to: String::new(), about: String::new(), old: String::new(), dir: "mods", version: v.clone() };
+    let names = |l: &[catalog::Update]| l.iter().map(|u| u.version["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // b kræver netop a1, så a må ikke opdateres alene.
+    let have = [("a".to_string(), old.clone()), ("b".to_string(), v("b", "b1", "2026-01-01", Some(("a", "a1"))))].into();
+    let mut l = vec![up(&new)];
+    catalog::keep_pins(&have, &mut l);
+    assert!(l.is_empty());
+    // Den nye b kræver a2, så sammen går det godt.
+    let mut l = vec![up(&new), up(&v("b", "b2", "2026-02-01", Some(("a", "a2"))))];
+    catalog::keep_pins(&have, &mut l);
+    assert_eq!(names(&l), ["a2", "b2"]);
+}
+
+#[test]
+fn hvad_der_sker_med_en_version() {
+    use optimize::{step_for, Have, Pick, Step};
+    let pick = |id: &str, pinned| Pick { version: json!({ "id": id }), by: String::new(), dir: "mods", pinned };
+    let have = |id: &str, enabled| Have { dir: "mods", file: "x.jar".into(), enabled, version: json!({ "id": id }) };
+    assert_eq!(step_for(&pick("1", false), None), Step::Fetch);
+    assert_eq!(step_for(&pick("2", false), Some(&have("1", true))), Step::Nothing);
+    assert_eq!(step_for(&pick("2", false), Some(&have("1", false))), Step::Enable);
+    assert_eq!(step_for(&pick("2", true), Some(&have("1", true))), Step::Replace);
+    assert_eq!(step_for(&pick("1", true), Some(&have("1", true))), Step::Nothing);
 }

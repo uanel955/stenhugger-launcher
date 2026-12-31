@@ -1,9 +1,10 @@
 //! Går alle sider igennem på en maskine uden bruger og gemmer et billede af hver. Bygges kun med `--features selftest`.
-use crate::app::{App, Ask, Dialog, Planning, Tab};
+use crate::app::{App, Ask, Dialog, Planning, Tab, Updates};
 use eframe::egui::{self, *};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use stenhugger::catalog::{Check, Update};
 use stenhugger::engine::{Engine, Input, Phase, Status};
 use stenhugger::files::{new_id, now_ms, write_json};
 use stenhugger::launch::{Level, Line};
@@ -56,7 +57,16 @@ impl Script {
         let steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)> = vec![
             ("1-overblik", None, Box::new(|a| a.eng.fake_hardware(Hardware { cpu: "AMD Ryzen 7 5700X".into(), threads: 16, ram_mb: 16309, os: "Windows 11 Pro".into(), gpu: "NVIDIA GeForce RTX 4060".into(), vram_mb: 8188, javas: vec![] })), now()),
             ("2-mods", None, tab(Tab::Mods), Box::new(|a| a.mods.is_some())),
-            ("3-ydelse", None, tab(Tab::Perf), now()),
+            ("2-opdateringer", None, Box::new(|a| {
+                let u = |name: &str, from: &str, to: &str, about: &str| Update { project: name.into(), name: name.into(), from: from.into(), to: to.into(), about: about.into(), old: String::new(), dir: "mods", version: json!({}) };
+                let check = Check { updates: vec![u("Lithium", "mc1.21.11-0.21.1-fabric", "mc1.21.11-0.21.4-fabric", "Nyere udgave."), u("Sodium", "mc1.21.10-0.7.3-fabric", "mc1.21.11-0.8.15-fabric", "Den nuværende er ikke lavet til 1.21.11.")], missing: vec!["Iris".into()], unknown: vec!["Min egen mod".into()] };
+                a.updates = Updates::Ready { check, basis: Default::default(), picked: ["Sodium".to_string()].into() };
+                a.undo = Some(("x".into(), "Zoomify er tilføjet.".into()));
+            }), now()),
+            ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
+            ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
             ("4-kopier", None, tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
             ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),

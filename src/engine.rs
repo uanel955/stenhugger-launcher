@@ -7,11 +7,11 @@ use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
 use crate::optimize::{self, gb, Applied, Plan, Target};
 use crate::system::{self, Hardware, Java};
-use crate::{features, pack};
+use crate::{catalog, features, pack};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -361,6 +361,49 @@ impl Engine {
             for f in files { fs::copy(f, dir.join("mods").join(f.file_name().ok_or("Ugyldig fil")?)).map_err(io)?; }
             Ok(())
         })
+    }
+
+    /* ---------- Find og opdatér ---------- */
+
+    pub fn find(&self, id: &str, query: &str, shelf: catalog::Shelf, offset: usize) -> Res<(Vec<catalog::Hit>, u64)> { catalog::search(query, &self.instance(id)?.mc, shelf, offset) }
+    pub fn installed(&self, id: &str) -> Res<HashSet<String>> { catalog::installed(&self.game_dir(id)) }
+
+    /// Hvad der sker, hvis noget tilføjes, og den opsætning, det er regnet ud fra.
+    pub fn prepare_add(&self, id: &str, hit: &catalog::Hit, shelf: catalog::Shelf) -> Res<(catalog::Adding, Settings)> {
+        let inst = self.instance(id)?;
+        Ok((catalog::prepare(hit, shelf, &inst.mc, inst.fabric(), &self.game_dir(id))?, inst.settings()))
+    }
+    pub fn check_updates(&self, id: &str) -> Res<(catalog::Check, Settings)> {
+        let inst = self.instance(id)?;
+        Ok((catalog::check(&inst.mc, &self.game_dir(id))?, inst.settings()))
+    }
+
+    /// Tager en kopi, kører ændringen og sætter alt tilbage, hvis den fejler. Giver kopiens id, så den kan fortrydes.
+    fn undoable(&self, id: &str, basis: &Settings, reason: &str, f: impl FnOnce(&Instance, &Path, &(dyn Fn(u64, u64) + Sync)) -> Res<()>) -> Res<String> {
+        self.exclusive(id, "Tager sikkerhedskopi", |inst| {
+            if inst.settings() != *basis { return Err("Instansen er ændret i mellemtiden. Prøv igen.".into()); }
+            let snapshot = self.backup(&inst, reason, true)?;
+            let step = self.step(id, Phase::Working, false);
+            let dir = self.game_dir(id);
+            match f(&inst, &dir, &|d, t| step("Henter fra Modrinth", d, t)) {
+                Ok(()) => Ok(snapshot),
+                Err(e) => Err(match self.backups.restore(id, &dir, &snapshot, false, &inst.settings(), &[], &|_, _| {}) {
+                    Ok(_) => format!("{e} Instansen er sat tilbage, som den var."),
+                    Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"{reason}\" under Kopier."),
+                }),
+            }
+        })
+    }
+
+    pub fn add_found(&self, id: &str, plan: &catalog::Adding, basis: &Settings) -> Res<String> {
+        self.undoable(id, basis, &format!("Før {} blev tilføjet", plan.title), |_, dir, progress| {
+            catalog::add(plan, dir, progress)?;
+            if plan.fabric { self.edit(id, |i| { i.loader = "fabric".into(); i.loader_version = None; })?; }
+            Ok(())
+        })
+    }
+    pub fn apply_updates(&self, id: &str, chosen: &[catalog::Update], basis: &Settings) -> Res<String> {
+        self.undoable(id, basis, "Før mods blev opdateret", |inst, dir, progress| catalog::update(chosen, &inst.mc, dir, progress))
     }
 
     pub fn backups(&self, id: &str) -> Res<Vec<Summary>> { self.backups.list(id) }

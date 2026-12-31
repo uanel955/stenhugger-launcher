@@ -20,6 +20,12 @@ pub fn version(id: &str) -> Res<Value> { get(&format!("/version/{}", enc(id)))?.
 
 pub fn title(id: &str) -> Res<String> { Ok(get(&format!("/project/{}", enc(id)))?.and_then(|p| p["title"].as_str().map(String::from)).unwrap_or("en anden mod".into())) }
 
+pub fn search(query: &str, facets: &Value, offset: usize, limit: usize) -> Res<Value> {
+    // Uden søgeord er de mest hentede det bedste bud.
+    let order = if query.is_empty() { "downloads" } else { "relevance" };
+    get(&format!("/search?query={}&facets={}&index={order}&offset={offset}&limit={limit}", enc(query), enc(&facets.to_string())))?.ok_or("Modrinth svarede ikke på søgningen".into())
+}
+
 /// sha1 -> version for de filer, Modrinth kender.
 pub fn by_hash(hashes: &[String]) -> Res<Value> {
     if hashes.is_empty() { return Ok(json!({})); }

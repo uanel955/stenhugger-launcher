@@ -72,20 +72,23 @@ pub fn recommend_memory(profile: &str, ram_mb: u64, mods: usize) -> u64 {
     cap.min(match profile { "fps" => 4096, "quality" => 6144, "massive" => 8192, _ => if mods > 50 { 6144 } else { 4096 } })
 }
 
-#[derive(Clone)]
-struct Have { dir: &'static str, file: String, enabled: bool, version: String }
+/// En fil i instansen, som Modrinth kender. `version` er Modrinths beskrivelse af netop den udgave.
+#[derive(Clone, Debug)]
+pub struct Have { pub dir: &'static str, pub file: String, pub enabled: bool, pub version: Value }
 
-fn installed_projects(game_dir: &Path) -> Res<HashMap<String, Have>> {
-    let mut files: Vec<(&str, String, bool)> = list_mods(game_dir).into_iter().map(|m| ("mods", m.file, m.enabled)).collect();
-    for e in fs::read_dir(game_dir.join("shaderpacks")).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.to_lowercase().ends_with(".zip") { files.push(("shaderpacks", n, true)); }
+pub fn installed_projects(game_dir: &Path) -> Res<HashMap<String, Have>> {
+    let mut files: Vec<(&'static str, String, bool)> = list_mods(game_dir).into_iter().map(|m| ("mods", m.file, m.enabled)).collect();
+    for dir in ["shaderpacks", "resourcepacks"] {
+        for e in fs::read_dir(game_dir.join(dir)).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.to_lowercase().ends_with(".zip") && e.path().is_file() { files.push((dir, n, true)); }
+        }
     }
     let hashes = files.iter().map(|(d, f, _)| sha1_file(&game_dir.join(d).join(f))).collect::<Res<Vec<_>>>()?;
     let known = modrinth::by_hash(&hashes)?;
     let mut out = HashMap::new();
     for ((dir, file, enabled), h) in files.into_iter().zip(hashes) {
-        if let Some(p) = known[&h]["project_id"].as_str() { out.insert(p.to_string(), Have { dir, file, enabled, version: known[&h]["id"].as_str().unwrap_or("").into() }); }
+        if let Some(p) = known[&h]["project_id"].as_str() { out.insert(p.to_string(), Have { dir, file, enabled, version: known[&h].clone() }); }
     }
     Ok(out)
 }
@@ -177,8 +180,39 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
     Ok(out)
 }
 
-#[derive(Clone)]
-pub struct Pick { pub version: Value, pub by: String, pub shader: bool, pub pinned: bool }
+/// En version, der skal ligge i mappen `dir`. `pinned` betyder netop denne udgave, også hvis en anden ligger der.
+#[derive(Clone, Debug)]
+pub struct Pick { pub version: Value, pub by: String, pub dir: &'static str, pub pinned: bool }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step { Nothing, Enable, Fetch, Replace }
+
+/// Hvad der skal ske med en version, når `have` måske ligger der i forvejen.
+pub fn step_for(p: &Pick, have: Option<&Have>) -> Step {
+    match have {
+        None => Step::Fetch,
+        Some(h) if p.pinned && p.version["id"] != h.version["id"] => Step::Replace,
+        Some(h) if h.enabled => Step::Nothing,
+        Some(_) => Step::Enable,
+    }
+}
+
+/// Henter alt først og rører kun de gamle filer, når det er lykkedes.
+pub fn install_picks(game_dir: &Path, resolved: &[Pick], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+    let installed = installed_projects(game_dir)?;
+    let (mut tasks, mut replace, mut enable) = (vec![], vec![], vec![]);
+    for p in resolved {
+        let have = installed.get(p.version["project_id"].as_str().unwrap_or(""));
+        let step = step_for(p, have);
+        if let Some(h) = have { match step { Step::Replace => replace.push(game_dir.join(h.dir).join(&h.file)), Step::Enable => enable.push(h.file.clone()), _ => {} } }
+        if matches!(step, Step::Fetch | Step::Replace) { tasks.push(modrinth::task(&p.version, &game_dir.join(p.dir))?); }
+    }
+    let kept: Vec<_> = tasks.iter().map(|t| t.dest.clone()).collect();
+    download_all(tasks, &Cancel::new(), false, progress)?;
+    for f in replace.iter().filter(|f| !kept.contains(f)) { fs::remove_file(f).map_err(io)?; }
+    for f in enable { set_mod_enabled(game_dir, &f, true)?; }
+    Ok(())
+}
 
 /// Finder de præcise versioner, også af mods som de valgte kræver.
 pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
@@ -199,10 +233,10 @@ pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
                     continue;
                 }
                 pins.insert(p.into(), (vid.into(), item.by.clone()));
-                queue.push_back(Pick { version: modrinth::version(vid)?, by: item.by.clone(), shader: false, pinned: true });
+                queue.push_back(Pick { version: modrinth::version(vid)?, by: item.by.clone(), dir: "mods", pinned: true });
             } else if !out.iter().any(|o| o.0 == p) {
                 let v = modrinth::best_version(p, mc, "fabric")?.ok_or(format!("{} kræver en mod, der ikke findes til Minecraft {mc}", item.by))?;
-                queue.push_back(Pick { version: v, by: item.by.clone(), shader: false, pinned: false });
+                queue.push_back(Pick { version: v, by: item.by.clone(), dir: "mods", pinned: false });
             }
         }
     }
@@ -216,22 +250,10 @@ pub struct Applied { pub fabric: bool, pub memory_mb: Option<u64>, pub auto_java
 pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Applied> {
     let picked: Vec<&Change> = plan.changes.iter().filter(|c| ids.contains(&c.id)).collect();
     for c in &picked { if let Some(x) = c.excludes.filter(|x| ids.iter().any(|i| i == x)) { return Err(format!("Vælg enten {} eller {}, ikke begge", c.title, info(x).map_or(x, |m| m.name))); } }
-    let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), shader: info(&c.id).is_some_and(|m| m.shader), pinned: false }).collect();
-    if mods.iter().any(|m| !m.shader) && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
+    let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), dir: if info(&c.id).is_some_and(|m| m.shader) { "shaderpacks" } else { "mods" }, pinned: false }).collect();
+    if mods.iter().any(|m| m.dir == "mods") && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
 
-    let resolved = resolve_mods(mods, mc)?;
-    let installed = installed_projects(game_dir)?;
-    let (mut tasks, mut replace, mut enable) = (vec![], vec![], vec![]);
-    for p in &resolved {
-        let have = installed.get(p.version["project_id"].as_str().unwrap_or(""));
-        let other = p.pinned && have.is_some_and(|h| p.version["id"] != h.version.as_str());
-        if let Some(h) = have { if other { replace.push(game_dir.join(h.dir).join(&h.file)); } else { if !h.enabled { enable.push(h.file.clone()); } continue; } }
-        tasks.push(modrinth::task(&p.version, &game_dir.join(if p.shader { "shaderpacks" } else { "mods" }))?);
-    }
-    let kept: Vec<_> = tasks.iter().map(|t| t.dest.clone()).collect();
-    download_all(tasks, &Cancel::new(), false, progress)?;
-    for f in replace.iter().filter(|f| !kept.contains(f)) { fs::remove_file(f).map_err(io)?; }
-    for f in enable { set_mod_enabled(game_dir, &f, true)?; }
+    install_picks(game_dir, &resolve_mods(mods, mc)?, progress)?;
 
     let mut done = Applied::default();
     for c in picked {

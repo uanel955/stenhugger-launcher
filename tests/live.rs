@@ -6,7 +6,8 @@ use stenhugger::engine::{Engine, Input};
 use stenhugger::files::*;
 use stenhugger::install::{Installer, PrepOptions};
 use stenhugger::version::*;
-use stenhugger::{auth, features, launch};
+use stenhugger::catalog::{Shelf, SHELVES};
+use stenhugger::{auth, features, launch, modrinth};
 
 fn dir(name: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("sh-{name}-{}", new_id())); std::fs::create_dir_all(&d).unwrap(); d }
 
@@ -102,4 +103,62 @@ fn velkomst_og_ydelse() {
 fn microsoft_giver_en_kode() {
     let c = auth::start_login(stenhugger::engine::CLIENT_ID).unwrap();
     assert!(c.user.len() >= 6);
+}
+
+/// Søg, tilføj, fortryd og opdatér på en rigtig instans.
+#[test]
+#[ignore]
+fn find_og_opdater() {
+    let root = dir("find");
+    let e = Engine::new(root.clone(), Box::new(|| {})).unwrap();
+    let mc = "1.21.11";
+    let i = e.create_instance(&Input { name: "Find".into(), mc: mc.into(), ..Default::default() }).unwrap();
+    for s in SHELVES {
+        let (hits, total) = e.find(&i.id, "", s, 0).unwrap();
+        println!("{s:?}: {total}, først {} ({} hentet)", hits[0].title, hits[0].downloads);
+        assert!(hits.len() == 20 && total > 20);
+    }
+    let (next, _) = e.find(&i.id, "", Shelf::Mods, 20).unwrap();
+    assert!(!e.find(&i.id, "", Shelf::Mods, 0).unwrap().0.iter().any(|h| h.project == next[0].project));
+    assert_eq!(e.find(&i.id, "qqzzxxyyqq", Shelf::Mods, 0).unwrap().1, 0);
+
+    // En mod trækker sine krav med sig og skifter instansen til Fabric.
+    let hit = |q: &str, title: &str, s| e.find(&i.id, q, s, 0).unwrap().0.into_iter().find(|h| h.title.contains(title)).unwrap();
+    let zoom = hit("zoomify", "Zoomify", Shelf::Mods);
+    let (plan, basis) = e.prepare_add(&i.id, &zoom, Shelf::Mods).unwrap();
+    println!("{:?} {:?}", plan.items, plan.notes);
+    assert!(plan.fabric && plan.items.len() > 1 && e.mods(&i.id).is_empty());
+    let snap = e.add_found(&i.id, &plan, &basis).unwrap();
+    assert_eq!(e.mods(&i.id).len(), plan.items.len());
+    assert!(e.instance(&i.id).unwrap().fabric() && e.installed(&i.id).unwrap().contains(&zoom.project));
+    assert!(e.prepare_add(&i.id, &zoom, Shelf::Mods).unwrap_err().contains("allerede"));
+    assert!(e.add_found(&i.id, &plan, &basis).unwrap_err().contains("ændret")); // planen er forældet
+    e.restore_backup(&i.id, &snap, false).unwrap();
+    assert!(e.mods(&i.id).is_empty() && !e.instance(&i.id).unwrap().fabric());
+
+    // Shader og ressourcepakke lander i hver sin mappe.
+    for (s, folder) in [(Shelf::Shaders, "shaderpacks"), (Shelf::Packs, "resourcepacks")] {
+        let h = e.find(&i.id, "", s, 0).unwrap().0.remove(0);
+        let (plan, basis) = e.prepare_add(&i.id, &h, s).unwrap();
+        println!("{} {:?}", h.title, plan.notes);
+        e.add_found(&i.id, &plan, &basis).unwrap();
+        assert!(std::fs::read_dir(e.game_dir(&i.id).join(folder)).unwrap().count() >= 1);
+        assert!(e.installed(&i.id).unwrap().contains(&h.project));
+    }
+
+    // Læg den ældste Lithium til denne version ind, og lad launcheren opdatere den.
+    let list = get_json(&format!("https://api.modrinth.com/v2/project/lithium/version?loaders={}&game_versions={}", enc("[\"fabric\"]"), enc(&format!("[\"{mc}\"]")))).map_err(String::from).unwrap();
+    let old = list.as_array().unwrap().last().unwrap().clone();
+    let mods = e.game_dir(&i.id).join("mods");
+    download_all(vec![modrinth::task(&old, &mods).unwrap()], &Cancel::new(), false, &|_, _| {}).unwrap();
+    std::fs::write(mods.join("egen.jar"), b"ikke fra modrinth").unwrap();
+    let (c, basis) = e.check_updates(&i.id).unwrap();
+    println!("{:?}", c.updates.iter().map(|u| format!("{} {} -> {}", u.name, u.from, u.to)).collect::<Vec<_>>());
+    assert!(c.updates.len() == 1 && c.unknown == ["egen"]);
+    let snap = e.apply_updates(&i.id, &c.updates, &basis).unwrap();
+    assert_eq!(e.mods(&i.id).iter().filter(|m| m.id == "lithium").count(), 1); // den gamle er væk
+    assert!(e.check_updates(&i.id).unwrap().0.updates.is_empty());
+    assert!(e.apply_updates(&i.id, &c.updates, &basis).unwrap_err().contains("ændret"));
+    e.restore_backup(&i.id, &snap, false).unwrap();
+    assert_eq!(e.check_updates(&i.id).unwrap().0.updates.len(), 1);
 }

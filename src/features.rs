@@ -87,7 +87,7 @@ pub fn offers(mc: &str) -> Res<Vec<Offer>> {
     Ok(list)
 }
 
-fn picks(found: &[(&'static str, Value)]) -> Vec<Pick> { found.iter().map(|(s, v)| Pick { version: v.clone(), by: s.to_string(), shader: false, pinned: false }).collect() }
+fn picks(found: &[(&'static str, Value)]) -> Vec<Pick> { found.iter().map(|(s, v)| Pick { version: v.clone(), by: s.to_string(), dir: "mods", pinned: false }).collect() }
 
 /// Skriver de indstillinger, der gør de valgte funktioner synlige fra første start.
 pub fn write_settings(game_dir: &Path, ids: &[String]) -> Res<()> {
