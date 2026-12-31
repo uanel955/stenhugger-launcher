@@ -14,6 +14,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "2.10", features = ["json"] }
 sha1 = "0.10"
 regex = "1"
+# Følger allerede med ureq; bruges til at kontrollere opdateringer.
+ring = "0.17"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }

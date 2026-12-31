@@ -3128,6 +3128,7 @@ dependencies = [
  "open",
  "regex",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

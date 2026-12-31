@@ -21,6 +21,10 @@ jobs:
         shell: bash
         timeout-minutes: 5
         run: mkdir -p shots && ./target/debug/stenhugger.exe --selftest "$PWD/shots"
+      - name: Opdaterer sig selv
+        shell: bash
+        timeout-minutes: 5
+        run: python -B tools/proev_opdatering.py target/debug/stenhugger.exe
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: shots, path: shots, retention-days: 7, if-no-files-found: ignore }

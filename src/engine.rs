@@ -7,7 +7,7 @@ use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
 use crate::optimize::{self, gb, Applied, Plan, Target};
 use crate::system::{self, Hardware, Java};
-use crate::{catalog, folders, modrinth, pack};
+use crate::{catalog, folders, modrinth, pack, update};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -96,6 +96,8 @@ pub struct State {
     pub logs: HashMap<String, VecDeque<Line>>,
     active: HashMap<String, Cancel>,
     login: Option<Cancel>,
+    /// Launcheren er ved at skifte sig selv ud; intet nyt må begynde.
+    updating: bool,
 }
 
 impl State {
@@ -232,6 +234,7 @@ impl Engine {
     fn begin(&self, id: &str, phase: Phase, label: &str, busy: &str) -> Res<Cancel> {
         let cancel = Cancel::new();
         let mut s = self.state();
+        if s.updating { return Err("Launcheren er ved at opdatere sig selv".into()); }
         if s.active.contains_key(id) { return Err(busy.into()); }
         s.active.insert(id.into(), cancel.clone());
         s.status.insert(id.into(), Status { phase, label: label.into(), ..Default::default() });
@@ -584,6 +587,25 @@ impl Engine {
     }
 
     pub fn stop(&self, id: &str) { if let Some(c) = self.state().active.get(id) { c.stop(); } }
+
+    /* ---------- Opdatering af launcheren ---------- */
+
+    pub fn check_update(&self) -> Res<Option<update::Release>> { update::check(&update::Source::official(), VERSION) }
+
+    /// Om et spil kører, eller en instans er ved at blive ændret.
+    pub fn busy(&self) -> bool { !self.state().active.is_empty() }
+
+    /// Henter den nye udgave, skifter den ind og starter den. Bagefter skal denne lukke.
+    pub fn install_update(&self, r: &update::Release, on_bytes: &(dyn Fn(i64) + Sync)) -> Res<()> {
+        let exe = std::env::current_exe().map_err(io)?;
+        let new = update::fetch(&update::Source::official(), r, &exe, &Cancel::new(), on_bytes)?;
+        {
+            let mut s = self.state();
+            if !s.active.is_empty() { let _ = fs::remove_file(&new); return Err("Luk spillet først.".into()); }
+            s.updating = true;
+        }
+        update::swap(&exe, &new, update::start).inspect_err(|_| self.state().updating = false)
+    }
 
     /* ---------- Login ---------- */
 

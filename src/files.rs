@@ -121,6 +121,14 @@ pub fn request(url: &str, body: Body, token: Option<&str>) -> Result<Value, Http
 
 pub fn get_json(url: &str) -> Result<Value, HttpErr> { request(url, Body::None, None) }
 
+/// En lille fil, højst `max` bytes.
+pub fn get_bytes(url: &str, max: u64) -> Res<Vec<u8>> {
+    let r = agent().get(url).call().map_err(|e| match e { ureq::Error::Status(code, _) => format!("{} svarede {code}", host(url)), ureq::Error::Transport(_) => OFFLINE.into() })?;
+    let mut out = vec![];
+    r.into_reader().take(max + 1).read_to_end(&mut out).map_err(io)?;
+    if out.len() as u64 > max { Err(format!("{} sendte for meget", host(url))) } else { Ok(out) }
+}
+
 /// Gør en tekst klar til at stå i en webadresse.
 pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()

@@ -29,6 +29,11 @@ Alt er Rust. Brugerfladen er lavet med egui.
 
 GitHub bygger og prøver hver ændring på Windows. Den færdige fil ligger under kørslens "Artifacts".
 
-Versionsnummeret står i `Cargo.toml`.
+## Udgiv en opdatering
+
+1. Hæv versionsnummeret i `Cargo.toml`, og byg den færdige udgave.
+2. `python tools/udgiv.py Stenhugger.exe` laver og kontrollerer filerne. Med `--udgiv` lægges de på GitHub.
+
+Launcheren ser efter en nyere udgave, når den åbner, og viser en knap. Den tager kun imod udgaver, der er underskrevet med nøglen i `~/.stenhugger-noegle`. Hav en kopi af den et sikkert sted: uden den kan ingen få flere opdateringer. `tools/proev_opdatering.py` prøver det hele af.
 
 Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.

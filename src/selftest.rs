@@ -112,7 +112,8 @@ impl Script {
                 a.eng.state().logs.insert(i, [l(Level::Info, "22:10:01  Loading Minecraft 1.21.11 with Fabric Loader 0.18.4"), l(Level::Warn, "22:10:02  Mod har ingen signatur"), l(Level::Error, "22:10:03  Kunne ikke læse filen\n  at net.minecraft.x")].into());
                 a.show_tab(Tab::Log);
             }), now()),
-            ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
+            ("7-opdatering", None, Box::new(|a| { a.show_tab(Tab::Overview); a.upgrade.ready = Some(stenhugger::update::Release { version: "1.0.0".into(), size: 1, sha256: String::new() }); a.upgrade.error = "Den hentede fil er ikke den rigtige.".into(); }), now()),
+            ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { a.upgrade.error.clear(); let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
             // En fejl i baggrunden skal kunne ses og ligge i fejl.log.
             ("7-nedbrud", None, Box::new(move |a| { let i = id(a); a.eng.set_error(&i, None); a.selftest_crash(); }), Box::new(move |a| {
                 a.eng.state().status(&id(a)).error.is_some_and(|e| e.starts_with("Noget gik galt")) && std::fs::read_to_string(stenhugger::engine::home().join("fejl.log")).is_ok_and(|t| t.contains("med vilje"))

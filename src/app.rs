@@ -4,6 +4,7 @@ use eframe::egui::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning
 use stenhugger::files::{write_file, Res, VERSION};
 use stenhugger::launch::Level;
 use stenhugger::modrinth;
+use stenhugger::update::Release;
 use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -41,6 +43,10 @@ pub enum Dialog {
 
 #[derive(Default)]
 pub enum Planning { #[default] None, Loading(String), Ready { plan: Plan, basis: Settings, picked: HashSet<String> } }
+
+/// En ny udgave af launcheren selv.
+#[derive(Default)]
+pub struct Upgrade { pub ready: Option<Release>, pub busy: bool, pub error: String, done: Arc<AtomicI64> }
 
 #[derive(Default)]
 pub enum Updates { #[default] None, Checking, Ready { check: Check, basis: Settings, picked: HashSet<String> } }
@@ -102,6 +108,9 @@ pub struct App {
     pub planning: Planning,
     pub fabric_versions: Option<HashSet<String>>,
     pub updates: Updates,
+    pub upgrade: Upgrade,
+    #[cfg(feature = "selftest")]
+    pub auto_upgrade: bool,
     pub finder: Option<Finder>,
     /// Kopien fra før den seneste ændring af mods, og hvad der blev gjort.
     pub undo: Option<(String, String)>,
@@ -131,8 +140,10 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, upgrade: Upgrade::default(), finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
+            #[cfg(feature = "selftest")]
+            auto_upgrade: false,
             #[cfg(feature = "selftest")]
             selftest: None,
             #[cfg(feature = "selftest")]
@@ -143,6 +154,8 @@ impl App {
         let first = app.instances().first().map(|i| i.id.clone());
         match first { Some(id) => app.select(&id), None => app.open_welcome() }
         app.load_versions();
+        // Går det galt, prøves der igen næste gang. Det er ikke noget, man skal forstyrres med.
+        app.job(|e| e.check_update(), |a, r| if let Ok(Some(new)) = r { a.upgrade.ready = Some(new); });
         Ok(app)
     }
 
@@ -285,6 +298,32 @@ impl App {
         });
     }
 
+    pub fn install_upgrade(&mut self) {
+        let Some(r) = self.upgrade.ready.clone() else { return };
+        self.upgrade.busy = true;
+        self.upgrade.error.clear();
+        self.upgrade.done.store(0, SeqCst);
+        let (done, ctx) = (self.upgrade.done.clone(), self.ctx.clone());
+        self.job(move |e| e.install_update(&r, &|n| { done.fetch_add(n, SeqCst); ctx.request_repaint(); }), |a, r| {
+            a.upgrade.busy = false;
+            match r { Ok(()) => a.ctx.send_viewport_cmd(ViewportCommand::Close), Err(e) => a.upgrade.error = e }
+        });
+    }
+
+    /// "Version 0.9.1 er klar" over knappen til en ny instans. Vises kun, når der er en.
+    fn upgrade_line(&mut self, ui: &mut Ui) {
+        let Some(r) = &self.upgrade.ready else { return };
+        let (free, busy) = (!self.eng.busy(), self.upgrade.busy);
+        let done = (self.upgrade.done.load(SeqCst).max(0) as u64 * 100 / r.size).min(100);
+        ui.add(Label::new(RichText::new(format!("Version {} er klar", r.version)).size(12.5).color(PATINA)).wrap());
+        let text = if busy { format!("Henter... {done} %") } else { "Opdatér".into() };
+        let b = sized_button(ui, &text, Look::Accent, free && !busy, SIZE, vec2(ui.available_width(), 0.0));
+        if b.clicked() { self.install_upgrade(); }
+        if !free && !busy { ui.add(Label::new(RichText::new("Luk spillet først.").size(12.5).color(DIM)).wrap()); }
+        if !self.upgrade.error.is_empty() { ui.add(Label::new(RichText::new(format!("Opdateringen lykkedes ikke. {}", self.upgrade.error)).size(12.5).color(RED)).wrap()); }
+        ui.add_space(4.0);
+    }
+
     fn close_dialog(&mut self) { if let Some(Dialog::Login { .. }) = self.dialog.take() { self.eng.cancel_login(); } }
 
     /* ---------- Tegning ---------- */
@@ -306,6 +345,7 @@ impl App {
             if r.clicked() { self.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() }); }
         });
         TopBottomPanel::bottom("ny").frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 12))).show_separator_line(false).show_inside(ui, |ui| {
+            self.upgrade_line(ui);
             if sized_button(ui, "Ny instans", Look::Plain, true, SIZE, vec2(ui.available_width(), 0.0)).clicked() { self.open_welcome(); }
         });
         CentralPanel::default().frame(Frame::new().fill(PANEL)).show_inside(ui, |ui| {
@@ -1219,6 +1259,8 @@ impl eframe::App for App {
         self.follow();
         #[cfg(feature = "selftest")]
         if let Some(mut s) = self.selftest.take() { s.step(self, ctx); self.selftest = Some(s); }
+        #[cfg(feature = "selftest")]
+        if self.auto_upgrade && self.upgrade.ready.is_some() { self.auto_upgrade = false; self.install_upgrade(); }
 
         // En halv gendannelse ville efterlade instansen i stykker.
         if ctx.input(|i| i.viewport().close_requested()) && self.eng.working() {

@@ -13,4 +13,5 @@ pub mod names;
 pub mod optimize;
 pub mod pack;
 pub mod system;
+pub mod update;
 pub mod version;

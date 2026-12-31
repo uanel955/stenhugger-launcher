@@ -408,3 +408,44 @@ fn terningens_navne() {
     assert!((0..100).all(|_| (1..=6).contains(&names::die())));
 }
 
+
+/* ---------- Opdatering af launcheren ---------- */
+
+#[test]
+fn kun_nyere_versioner_tilbydes() {
+    use stenhugger::update::newer;
+    assert!(newer("0.9.1", "0.9.0") && newer("0.10.0", "0.9.9") && newer("1.0.0", "0.99.99"));
+    for bad in ["0.9.0", "0.8.9", "1.0", "1.0.0.0", "+1.0.0", "v1.0.0", "", "1.0.0/../x"] { assert!(!newer(bad, "0.9.0"), "{bad}"); }
+}
+
+#[test]
+fn opdatering_skal_vaere_underskrevet() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let text = json!({ "version": "9.9.9", "size": 3, "sha256": "a".repeat(64) }).to_string();
+    let sign = key.sign(text.as_bytes());
+    let public = key.public_key().as_ref();
+    assert_eq!(stenhugger::update::read(text.as_bytes(), sign.as_ref(), public).unwrap().version, "9.9.9");
+    assert!(stenhugger::update::read(text.replace("9.9.9", "9.9.8").as_bytes(), sign.as_ref(), public).is_err());
+    let other = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+    assert!(stenhugger::update::read(text.as_bytes(), other.sign(text.as_bytes()).as_ref(), public).is_err());
+    assert!(stenhugger::update::read(text.as_bytes(), &[], public).is_err());
+    assert!(stenhugger::update::read(text.as_bytes(), sign.as_ref(), &stenhugger::update::Source::official().key).is_err());
+}
+
+#[test]
+fn gammel_udgave_kommer_tilbage_hvis_den_nye_ikke_starter() {
+    let t = Tmp::new();
+    let (exe, new) = (t.0.join("Stenhugger.exe"), t.0.join("Stenhugger.exe.ny"));
+    put(&t.0, "Stenhugger.exe", "gammel");
+    put(&t.0, "Stenhugger.exe.ny", "ny");
+    assert!(stenhugger::update::swap(&exe, &new, |_| Err("blokeret".into())).unwrap_err().contains("blokeret"));
+    assert_eq!((get(&t.0, "Stenhugger.exe").as_deref(), fs::read_dir(&t.0).unwrap().count()), (Some("gammel"), 1));
+    assert!(stenhugger::update::swap(&exe, &t.0.join("findes-ikke"), |_| Ok(())).is_err());
+    assert_eq!(get(&t.0, "Stenhugger.exe").as_deref(), Some("gammel"));
+    put(&t.0, "Stenhugger.exe.ny", "ny");
+    stenhugger::update::swap(&exe, &new, |_| Ok(())).unwrap();
+    assert_eq!(get(&t.0, "Stenhugger.exe").as_deref(), Some("ny"));
+    stenhugger::update::tidy(&exe);
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+}
