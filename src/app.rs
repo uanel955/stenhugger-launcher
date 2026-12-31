@@ -1,7 +1,7 @@
 //! Brugerfladen. Alt langsomt kører i `job`, og svaret kommer tilbage som en funktion, der udføres før næste tegning.
 use crate::theme::*;
 use eframe::egui::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,9 @@ pub struct App {
     /// Kopien fra før den seneste ændring af mods, og hvad der blev gjort.
     pub undo: Option<(String, String)>,
     pub advanced: bool,
+    /// Valgte mods, og den, der sidst blev trykket på.
+    pub marked: BTreeSet<String>,
+    anchor: Option<String>,
     pub form: Input,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
@@ -84,6 +87,8 @@ pub struct App {
     pub selftest: Option<crate::selftest::Script>,
     #[cfg(feature = "selftest")]
     pub mouse: std::collections::VecDeque<Event>,
+    #[cfg(feature = "selftest")]
+    pub shift: bool,
 }
 
 impl App {
@@ -93,12 +98,14 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Input::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
             #[cfg(feature = "selftest")]
             mouse: Default::default(),
+            #[cfg(feature = "selftest")]
+            shift: false,
         };
         let first = app.instances().first().map(|i| i.id.clone());
         match first { Some(id) => app.select(&id), None => app.open_welcome() }
@@ -132,7 +139,7 @@ impl App {
     pub fn select(&mut self, id: &str) {
         if self.welcome.making { return; }
         self.welcome.open = false;
-        if !self.is(id) { self.notice.clear(); self.planning = Planning::None; self.facts = None; self.mods = None; self.snaps = None; self.updates = Updates::None; self.finder = None; self.undo = None; }
+        if !self.is(id) { self.notice.clear(); self.planning = Planning::None; self.facts = None; self.mods = None; self.snaps = None; self.updates = Updates::None; self.finder = None; self.undo = None; self.marked.clear(); self.anchor = None; }
         self.selected = Some(id.into());
         self.fill_form();
         self.refresh();
@@ -180,6 +187,7 @@ impl App {
             // Forslag og fortryd gjaldt instansen, som den så ud før.
             a.undo = None;
             a.updates = Updates::None;
+            a.marked.clear();
             if let Ok(v) = r { done(a, v); }
             if a.finder.is_some() { a.load_installed(); }
             a.planning = Planning::None;
@@ -498,6 +506,42 @@ impl App {
 
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         if self.finder.is_some() { self.find_page(ui, i, idle); return; }
+        let names: Vec<String> = self.mods.iter().flatten().map(|m| m.file.clone()).collect();
+        self.marked.retain(|f| names.contains(f));
+        if !self.marked.is_empty() { self.marked_bar(ui, &names, idle); } else { self.mods_bar(ui, idle, names.len() > 1); }
+        self.undo_line(ui, idle);
+        self.updates_list(ui, i, idle);
+        let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
+        if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Vælg Fabric under Opsætning."); }
+        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller lad fanen Ydelse foreslå nogle."); }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for m in &mods {
+            row(ui, 40.0, |ui, rect| {
+                let marked = self.marked.contains(&m.file);
+                let r = ui.interact(rect, Id::new(("mod", &m.file)), Sense::click());
+                r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, marked, format!("Vælg {}", m.name)));
+                if marked { ui.painter().rect_filled(rect, 0.0, CHOSEN); ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0.0, COPPER); hline(ui, rect); }
+                focus_ring(ui, &r);
+                if r.clicked() { r.surrender_focus(); let range = ui.input(|i| i.modifiers.shift); self.mark(&m.file, &names, range); }
+                let mut on = m.enabled;
+                if check(ui, &mut on, &format!("{} slået til", m.name), idle) { let f = m.file.clone(); self.act(move |e, id| e.toggle_mod(id, &f, on).map(|_| String::new())); }
+                let free = rect.width() - 34.0 - 90.0;
+                let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0, rect.height()));
+                let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
+                if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
+                line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
+                if self.marked.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| on_hover(ui, rect, &m.file, |ui| {
+                        let r = button(ui, "Fjern", Look::Danger, idle);
+                        if r.clicked() { self.remove_mods(vec![m.file.clone()]); }
+                        r.has_focus()
+                    }));
+                }
+            });
+        }
+    }
+
+    fn mods_bar(&mut self, ui: &mut Ui, idle: bool, several: bool) {
         let mut from_pc = false;
         ui.horizontal_wrapped(|ui| {
             if button(ui, "Find mods", Look::Accent, true).clicked() { self.open_finder(); }
@@ -508,6 +552,7 @@ impl App {
                 if ui.add_enabled(idle, Button::new("Tilføj fil fra pc'en")).clicked() { ui.close_menu(); from_pc = true; }
                 if ui.button("Åbn mappe").clicked() { ui.close_menu(); self.open_folder("mods"); }
             }).response.on_hover_cursor(CursorIcon::PointingHand);
+            if several { ui.label(dim("Tryk på mods for at vælge flere.")); }
             if from_pc {
                 self.act(|e, id| {
                     let files = rfd::FileDialog::new().set_title("Tilføj mods").add_filter("Mods", &["jar"]).pick_files().unwrap_or_default();
@@ -515,28 +560,39 @@ impl App {
                 });
             }
         });
-        self.undo_line(ui, idle);
-        self.updates_list(ui, i, idle);
-        let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
-        if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Vælg Fabric under Opsætning."); }
-        else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller lad fanen Ydelse foreslå nogle."); }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for m in &mods {
-            row(ui, 40.0, |ui, rect| {
-                let mut on = m.enabled;
-                if check(ui, &mut on, &format!("{} slået til", m.name), idle) { let f = m.file.clone(); self.act(move |e, id| e.toggle_mod(id, &f, on).map(|_| String::new())); }
-                let free = rect.width() - 34.0 - 90.0;
-                let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0, rect.height()));
-                let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
-                if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
-                line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| on_hover(ui, rect, &m.file, |ui| {
-                    let r = button(ui, "Fjern", Look::Danger, idle);
-                    if r.clicked() { let f = m.file.clone(); self.act(move |e, id| e.remove_mod(id, &f).map(|_| String::new())); }
-                    r.has_focus()
-                }));
-            });
+    }
+
+    /// Står på knappernes plads, så listen ikke hopper, når man vælger den første.
+    fn marked_bar(&mut self, ui: &mut Ui, all: &[String], idle: bool) {
+        let n = self.marked.len();
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            remove = button(ui, &if n == 1 { "Fjern 1 mod".into() } else { format!("Fjern {n} mods") }, Look::Danger, idle).clicked();
+            if n < all.len() && button(ui, "Vælg alle", Look::Plain, true).clicked() { self.marked = all.iter().cloned().collect(); }
+            if button(ui, "Ryd valg", Look::Plain, true).clicked() { self.marked.clear(); }
+        });
+        // Kun når tastaturet ikke er i brug et andet sted.
+        if self.dialog.is_none() && ui.memory(|m| m.focused().is_none()) {
+            if ui.input(|i| i.key_pressed(Key::Escape)) { self.marked.clear(); }
+            remove |= idle && ui.input(|i| i.key_pressed(Key::Delete));
         }
+        if remove && !self.marked.is_empty() { let files = self.marked.iter().cloned().collect(); self.remove_mods(files); }
+    }
+
+    fn remove_mods(&mut self, files: Vec<String>) {
+        let name = self.mods.iter().flatten().find(|m| files.len() == 1 && m.file == files[0]).map(|m| m.name.clone());
+        let text = name.map_or(format!("{} mods er fjernet.", files.len()), |n| format!("{n} er fjernet."));
+        self.act_then(move |e, id| e.remove_mods(id, &files), move |a, snap| a.undo = Some((snap, text)));
+    }
+
+    /// Et tryk vælger eller fravælger. Med Shift følger alle imellem med.
+    fn mark(&mut self, file: &str, all: &[String], range: bool) {
+        let at = |f: &str| all.iter().position(|x| x == f);
+        match (range, self.anchor.as_deref().and_then(at), at(file)) {
+            (true, Some(a), Some(b)) => self.marked.extend(all[a.min(b)..=a.max(b)].iter().cloned()),
+            _ => if !self.marked.remove(file) { self.marked.insert(file.into()); },
+        }
+        self.anchor = Some(file.into());
     }
 
     /// "Zoomify er tilføjet. [Fortryd]", indtil man laver noget andet ved instansen.
@@ -1211,7 +1267,11 @@ fn loader_box(ui: &mut Ui, id: &str, fabric: &mut bool, width: f32) {
 impl eframe::App for App {
     /// Selvtestens musetryk, ét pr. tegning, ad samme vej som rigtige.
     #[cfg(feature = "selftest")]
-    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut RawInput) { if let Some(e) = self.mouse.pop_front() { raw.events.push(e); } }
+    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut RawInput) {
+        // Shift gælder kun det sidste tryk i køen.
+        if self.shift && self.mouse.len() <= 3 { raw.modifiers.shift = true; }
+        match self.mouse.pop_front() { Some(e) => raw.events.push(e), None => self.shift = false }
+    }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         while let Ok(f) = self.rx.try_recv() { f(self); }

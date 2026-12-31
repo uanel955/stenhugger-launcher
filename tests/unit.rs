@@ -287,3 +287,22 @@ fn hvad_der_sker_med_en_version() {
     assert_eq!(step_for(&pick("2", true), Some(&have("1", true))), Step::Replace);
     assert_eq!(step_for(&pick("1", true), Some(&have("1", true))), Step::Nothing);
 }
+
+#[test]
+fn fjern_flere_mods_og_fortryd() {
+    let t = Tmp::new();
+    let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
+    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), fabric: true, ..Default::default() }).unwrap();
+    let dir = e.game_dir(&i.id);
+    for n in ["a.jar", "b.jar", "c.jar.disabled", "d.jar"] { put(&dir, &format!("mods/{n}"), n); }
+    put(&dir, "options.txt", "x");
+    let files = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let left = || { let mut l: Vec<_> = e.mods(&i.id).into_iter().map(|m| m.file).collect(); l.sort(); l };
+    // Er blot én ukendt, eller peger den ud af mappen, sker der ingenting.
+    for bad in ["findes-ikke.jar", "../options.txt"] { assert!(e.remove_mods(&i.id, &files(&["a.jar", bad])).is_err()); }
+    assert_eq!((left().len(), get(&dir, "options.txt").as_deref()), (4, Some("x")));
+    let snap = e.remove_mods(&i.id, &files(&["a.jar", "c.jar.disabled", "d.jar"])).unwrap();
+    assert_eq!(left(), ["b.jar"]);
+    e.restore_backup(&i.id, &snap, false).unwrap();
+    assert_eq!(left(), ["a.jar", "b.jar", "c.jar.disabled", "d.jar"]);
+}

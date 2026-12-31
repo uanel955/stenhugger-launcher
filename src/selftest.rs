@@ -56,6 +56,11 @@ fn click(a: &mut App, at: [f32; 2], button: PointerButton) {
     for pressed in [true, false] { a.mouse.push_back(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }); }
 }
 
+fn shift_click(a: &mut App, at: [f32; 2]) {
+    a.shift = true;
+    click(a, at, PointerButton::Primary);
+}
+
 pub struct Script { dir: PathBuf, steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)>, at: usize, since: Option<Instant>, asked: bool, settled: u32 }
 
 impl Script {
@@ -69,7 +74,10 @@ impl Script {
             // Tryk på "Slet instans..." i menuen: Server 9 skal blive valgt, og dialogen skal spørge om netop den.
             ("1-menu-slet", None, Box::new(|a| click(a, [130.0, 316.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_some())),
             ("2-mods", None, Box::new(|a| { a.dialog = None; let id = a.eng.state().instances[2].id.clone(); a.select(&id); a.show_tab(Tab::Mods); }), Box::new(|a| a.mods.is_some())),
+            // Tryk på den første og så med Shift på den tredje: tre skal være valgt.
+            ("2-valgt", None, Box::new(|a| { click(a, [450.0, 175.0], PointerButton::Primary); shift_click(a, [450.0, 255.0]); }), Box::new(|a| a.mouse.is_empty() && a.marked.len() == 3)),
             ("2-opdateringer", None, Box::new(|a| {
+                a.marked.clear();
                 let u = |name: &str, from: &str, to: &str, about: &str| Update { project: name.into(), name: name.into(), from: from.into(), to: to.into(), about: about.into(), old: String::new(), dir: "mods", version: json!({}) };
                 let check = Check { updates: vec![u("Lithium", "mc1.21.11-0.21.1-fabric", "mc1.21.11-0.21.4-fabric", "Nyere udgave."), u("Sodium", "mc1.21.10-0.7.3-fabric", "mc1.21.11-0.8.15-fabric", "Den nuværende er ikke lavet til 1.21.11.")], missing: vec!["Iris".into()], unknown: vec!["Min egen mod".into()] };
                 a.updates = Updates::Ready { check, basis: Default::default(), picked: ["Sodium".to_string()].into() };

@@ -352,10 +352,14 @@ impl Engine {
         self.change_mods(id, if enabled { "Før en mod blev slået til" } else { "Før en mod blev slået fra" }, |dir| set_mod_enabled(dir, file, enabled))
     }
 
-    pub fn remove_mod(&self, id: &str, file: &str) -> Res<()> {
-        self.change_mods(id, "Før en mod blev fjernet", |dir| {
-            if !list_mods(dir).iter().any(|m| m.file == file) { return Err("Modden findes ikke længere".into()); }
-            trash::delete(dir.join("mods").join(file)).map_err(|e| format!("Modden kunne ikke flyttes til papirkurven: {e}"))
+    /// Flytter mods til papirkurven med én fælles kopi. Går noget galt, sættes alle tilbage.
+    pub fn remove_mods(&self, id: &str, files: &[String]) -> Res<String> {
+        let reason = if files.len() == 1 { "Før en mod blev fjernet".into() } else { format!("Før {} mods blev fjernet", files.len()) };
+        self.undoable(id, &self.instance(id)?.settings(), &reason, |_, dir, _| {
+            let have = list_mods(dir);
+            // Kun navne fra listen, så en sti udefra aldrig kan ramme andre filer.
+            if files.iter().any(|f| !have.iter().any(|m| m.file == *f)) { return Err("En af de valgte mods findes ikke længere.".into()); }
+            trash::delete_all(files.iter().map(|f| dir.join("mods").join(f))).map_err(|e| format!("Modsene kunne ikke flyttes til papirkurven: {e}."))
         })
     }
 
