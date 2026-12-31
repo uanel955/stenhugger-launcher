@@ -31,6 +31,9 @@ def main():
     if public_key(KEY) != known: sys.exit('Nøglen passer ikke til den, launcheren kender.')
     if f'Stenhugger/{version}'.encode() not in data: sys.exit(f'{exe} er ikke version {version}. Byg den igen.')
     if b'STENHUGGER_PROEVE_NOEGLE' in data: sys.exit(f'{exe} er prøveudgaven og må ikke udgives.')
+    # Byggeværktøjet skriver mapper fra maskinen ind i programmet, og dermed brugernavnet. GitHubs egen maskine er i orden.
+    private = re.search(rb'(?i)(/home/|/users/|[a-z]:[\\/]users[\\/])(?!runneradmin)[\w.-]+', data)
+    if private: sys.exit(f'{exe} indeholder en privat sti: {private[0].decode()}. Byg med RUSTFLAGS="--remap-path-prefix=$HOME=.".')
     out = ROOT / 'target' / 'udgave'
     shutil.rmtree(out, ignore_errors=True)
     files = make(out, data, version, KEY)
