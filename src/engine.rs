@@ -86,7 +86,7 @@ pub enum Phase { #[default] Idle, Installing, Running, Working }
 pub struct Status { pub phase: Phase, pub label: String, pub done: u64, pub total: u64, pub files: bool, pub used_mb: Option<u64>, pub error: Option<String> }
 
 #[derive(Clone, Debug, Default)]
-pub struct Overview { pub mods: usize, pub off: usize, pub java: String, pub health: Vec<(bool, String)> }
+pub struct Overview { pub mods: usize, pub off: usize, pub java: String, pub warnings: Vec<String> }
 
 #[derive(Default)]
 pub struct State {
@@ -371,7 +371,6 @@ impl Engine {
         let inst = self.instance(id)?;
         let hw = self.hardware();
         let mods = list_mods(&self.game_dir(id));
-        let idle = !self.state().active.contains_key(id);
         let on: Vec<&Mod> = mods.iter().filter(|m| m.enabled).collect();
         let need = self.installer.known_java(&inst.mc);
         let own = hw.javas.iter().find(|j| inst.java != "auto" && j.exe.to_string_lossy() == inst.java);
@@ -380,16 +379,13 @@ impl Engine {
             (None, Some((major, have))) => format!("Java {}, automatisk", have.clone().unwrap_or(major.to_string())),
             _ => "Vælges automatisk".into(),
         };
-        let mut health = vec![];
+        // Kun det, der får spillet til at køre dårligt eller slet ikke.
+        let mut warnings = vec![];
         let mem = inst.memory_mb;
-        health.push(if mem * 10 > hw.ram_mb * 6 { (false, format!("{} er over halvdelen af maskinens hukommelse", gb(mem))) }
-            else if on.len() > 10 && mem < 3072 { (false, format!("{} er lidt til {} mods", gb(mem), on.len())) }
-            else { (true, "Hukommelsen passer til instansen".into()) });
-        let free = system::memory().1;
-        if idle && free < mem { health.push((false, format!("Kun {} ledig lige nu. Luk andre programmer, før du spiller.", gb(free)))); }
-        health.push(if on.iter().any(|m| m.id == "sodium") { (true, "Sodium tegner verdenen".into()) } else { (false, "Ingen ydelsesmod til grafikken".into()) });
-        if let (Some(j), Some((major, _))) = (own, &need) { if j.major != *major { health.push((false, format!("Minecraft {} er lavet til Java {major}", inst.mc))); } }
-        Ok(Overview { mods: on.len(), off: mods.len() - on.len(), java, health })
+        if mem * 10 > hw.ram_mb * 6 { warnings.push(format!("{} er over halvdelen af maskinens hukommelse", gb(mem))); }
+        else if on.len() > 10 && mem < 3072 { warnings.push(format!("{} er lidt til {} mods", gb(mem), on.len())); }
+        if let (Some(j), Some((major, _))) = (own, &need) { if j.major != *major { warnings.push(format!("Minecraft {} er lavet til Java {major}", inst.mc)); } }
+        Ok(Overview { mods: on.len(), off: mods.len() - on.len(), java, warnings })
     }
 
     pub fn mods(&self, id: &str) -> Vec<Mod> { list_mods(&self.game_dir(id)) }

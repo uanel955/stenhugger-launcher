@@ -399,10 +399,6 @@ impl App {
                 let f = self.facts.as_ref();
                 let more = |o: &Overview| if o.off > 0 { format!("{} ({} slået fra)", o.mods, o.off) } else { o.mods.to_string() };
                 let bar = hw.as_ref().map(|h| meter(i.memory_mb as f64 / h.ram_mb.max(1) as f64, 16) + " ").unwrap_or_default();
-                let full = hw.as_ref().map(|h| {
-                    let vram = if h.vram_mb > 0 { format!(" med {} GB VRAM", (h.vram_mb as f64 / 1024.0).round()) } else { String::new() };
-                    format!("{} ({} tråde), {}{vram}, {} GB hukommelse, {}", h.cpu, h.threads, h.gpu, (h.ram_mb as f64 / 1024.0).round(), h.os)
-                });
                 for (k, v) in [
                     ("Minecraft", i.mc.clone()),
                     ("Loader", if i.fabric() { format!("Fabric {}", i.loader_version.as_deref().unwrap_or("")) } else { "ingen".into() }),
@@ -410,13 +406,11 @@ impl App {
                     ("Java", f.map_or("...".into(), |o| o.java.clone())),
                     ("Hukommelse", format!("{bar}op til {}", gb(i.memory_mb))),
                     ("Preset", preset(i).unwrap_or("intet").into()),
-                    ("Maskine", hw.as_ref().map_or("...".into(), |h| format!("{}, {}", h.cpu, h.gpu.replace("NVIDIA GeForce ", "")))),
                 ] {
                     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 20.5), Sense::hover());
                     line(ui, rect, k, bold_font(SIZE), PATINA);
                     line(ui, Rect::from_min_max(rect.min + vec2(96.0, 0.0), rect.max), &v, font(SIZE), INK);
                     r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{k}: {v}")));
-                    if let Some(t) = full.as_ref().filter(|_| k == "Maskine") { r.on_hover_text(t); }
                 }
             });
         });
@@ -448,12 +442,10 @@ impl App {
         self.facts_table(ui, i);
         self.manage(ui, i, idle);
         let facts = self.facts.clone().unwrap_or_default();
-        // Kun det, der kræver noget af dig.
-        let bad: Vec<_> = facts.health.iter().filter(|(ok, _)| !ok).collect();
-        if !bad.is_empty() {
+        if !facts.warnings.is_empty() {
             ui.add_space(16.0);
             heading(ui, "Værd at rette", INK);
-            for (_, text) in bad { ui.horizontal_wrapped(|ui| { ui.spacing_mut().interact_size.y = 18.0; ui.label(bold("[ !! ]").color(AMBER)); ui.label(RichText::new(text).color(INK)); }); }
+            for text in &facts.warnings { ui.horizontal_wrapped(|ui| { ui.spacing_mut().interact_size.y = 18.0; ui.label(bold("[ !! ]").color(AMBER)); ui.label(RichText::new(text).color(INK)); }); }
         }
         ui.add_space(24.0);
         ui.add(Label::new(RichText::new(DISCLAIMER).size(12.5).color(DIM)).wrap());
