@@ -20,7 +20,7 @@ There is no public download yet. Sign-in is waiting for approval from Microsoft.
 
 Stenhugger has no server and collects nothing. It connects to Microsoft and Mojang for sign-in and game files, to Fabric for the mod loader, to Modrinth for mods (it sends the checksums of your mods to recognise them), and to GitHub to look for a new version of itself.
 
-Your data is in `%USERPROFILE%\.stenhugger` (set `STENHUGGER_HOME` to move it). If you let it add itself to the Start menu, the program is in `%LOCALAPPDATA%\Programs\Stenhugger`.
+Your data is in `%APPDATA%\.stenhugger`, next to `.minecraft` (set `STENHUGGER_HOME` to move it). If you let it add itself to the Start menu, the program is in `%LOCALAPPDATA%\Programs\Stenhugger`.
 
 To uninstall, delete the .exe, that program folder, the shortcut in the Start menu and `.stenhugger`. The last one also holds your worlds, so save the ones you want to keep. If something goes wrong, look in `fejl.log` in the same place.
 

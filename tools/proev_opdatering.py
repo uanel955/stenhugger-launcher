@@ -2,7 +2,7 @@
 
     python tools/proev_opdatering.py stenhugger.exe     (bygget med --features selftest)
 """
-import functools, http.server, os, shutil, subprocess, sys, tempfile, threading, time
+import functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from udgiv import make, public_key
 
@@ -70,7 +70,26 @@ def start_menu():
         for pid in running(app) + running(placed): subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
         wait(lambda: not running(placed), 5)
 
+def appdata():
+    """Finder data det gamle sted og flytter dem til AppData, før den åbner."""
+    home = box / 'appdata'; home.mkdir()
+    app = home / 'Stenhugger.exe'; app.write_bytes(exe)
+    world = 'instances/Hjem/saves/Verden/level.dat'
+    (home / '.stenhugger' / world).parent.mkdir(parents=True); (home / '.stenhugger' / world).write_bytes(b'verden')
+    (home / '.stenhugger/instances.json').write_text(json.dumps([{'id': 'a', 'name': 'Hjem', 'mc': '1.21.11', 'loader': 'fabric', 'memoryMb': 4096, 'folder': 'Hjem'}]), 'utf8')
+    env = {**os.environ, 'USERPROFILE': str(home), 'APPDATA': str(home / 'Roaming'), 'STENHUGGER_PROEVE_ADRESSE': 'http://127.0.0.1:9', 'STENHUGGER_PROEVE_NOEGLE': '00'}
+    env.pop('STENHUGGER_HOME', None)
+    p = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        new = home / 'Roaming/.stenhugger'
+        ok = wait(lambda: (new / 'versions/manifest.json').exists()) and (new / world).read_bytes() == b'verden' and not (home / '.stenhugger').exists() and p.poll() is None
+        print('ok  ' if ok else 'FEJL', 'appdata', [] if ok else (p.poll(), [str(x.relative_to(home)) for x in home.rglob('*')][:30]), flush=True)
+        return ok
+    finally:
+        p.kill(); wait(lambda: not running(app), 5)
+
 results = [
+    appdata(),
     start_menu(),
     case('rigtig', key, new, None, True),
     case('forkert-underskrift', thief, new, None, False),

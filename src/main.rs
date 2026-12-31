@@ -56,6 +56,7 @@ fn main() {
     #[cfg(not(feature = "selftest"))]
     let separate = false;
     if !separate && !first_instance(std::env::args().any(|a| a == update::AFTER)) { return; }
+    if !separate { stenhugger::engine::move_home(); }
     if let Ok(exe) = std::env::current_exe() { std::thread::spawn(move || update::tidy(&exe)); }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {

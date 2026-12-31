@@ -115,8 +115,28 @@ pub struct Engine {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
+/// Mappen med instanser, spilfiler og kopier: .stenhugger i AppData, lige ved siden af .minecraft.
 pub fn home() -> PathBuf {
-    std::env::var_os("STENHUGGER_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").or(std::env::var_os("HOME")).unwrap_or_default()).join(".stenhugger"))
+    if let Some(h) = std::env::var_os("STENHUGGER_HOME") { return h.into(); }
+    let (old, new) = places();
+    if in_use(&old) && !in_use(&new) { old } else { new }
+}
+
+fn places() -> (PathBuf, PathBuf) {
+    let user = PathBuf::from(std::env::var_os("USERPROFILE").or(std::env::var_os("HOME")).unwrap_or_default());
+    let data = std::env::var_os("APPDATA").map_or_else(|| user.join(".local").join("share"), PathBuf::from);
+    (user.join(".stenhugger"), data.join(".stenhugger"))
+}
+fn in_use(dir: &Path) -> bool { dir.join("instances.json").exists() }
+
+/// De første udgaver havde mappen direkte i brugerens mappe. Kaldes, før noget i den er åbnet.
+pub fn move_home() { if std::env::var_os("STENHUGGER_HOME").is_none() { let (old, new) = places(); move_data(&old, &new); } }
+
+/// Flytter hele mappen på én gang eller slet ikke. Er en fil i brug, bliver den liggende til næste start.
+pub fn move_data(old: &Path, new: &Path) -> bool {
+    if !in_use(old) || in_use(new) { return false; }
+    let _ = fs::remove_dir(new); // kun hvis den er tom
+    new.parent().is_some_and(|p| fs::create_dir_all(p).is_ok()) && !new.exists() && fs::rename(old, new).is_ok()
 }
 
 impl Engine {

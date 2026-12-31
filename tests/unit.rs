@@ -464,3 +464,37 @@ fn laegger_sig_i_start_menuen() {
     p.install(&p.exe).unwrap(); // fra sit eget sted laves kun genvejen igen
     assert_eq!(fs::read_to_string(&p.exe).unwrap(), "program");
 }
+
+#[test]
+fn data_flytter_samlet_til_appdata() {
+    let t = Tmp::new();
+    let (old, new) = (t.0.join(".stenhugger"), t.0.join("AppData").join(".stenhugger"));
+    assert!(!engine::move_data(&old, &new)); // ny bruger: intet at flytte
+    put(&old, "instances.json", "[]");
+    put(&old, "instances/Hjem/saves/Ø/level.dat", "verden");
+    // Ligger der noget ukendt på det nye sted, røres ingen af dem.
+    put(&new, "noget.txt", "x");
+    assert!(!engine::move_data(&old, &new) && old.join("instances.json").exists());
+    fs::remove_file(new.join("noget.txt")).unwrap();
+    assert!(engine::move_data(&old, &new) && !old.exists());
+    assert_eq!(get(&new, "instances/Hjem/saves/Ø/level.dat").as_deref(), Some("verden"));
+    // Er det nye sted i brug, bliver det aldrig overskrevet.
+    put(&old, "instances.json", "[1]");
+    assert!(!engine::move_data(&old, &new));
+    assert_eq!(get(&new, "instances.json").as_deref(), Some("[]"));
+}
+
+/// En åben fil i mappen, fx fra et kørende spil, må ikke give en halv flytning.
+#[test]
+#[cfg(windows)]
+fn data_bliver_liggende_hvis_den_er_i_brug() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Tmp::new();
+    let (old, new) = (t.0.join("gammel"), t.0.join("ny"));
+    put(&old, "instances.json", "[]");
+    put(&old, "a.txt", "a");
+    let held = fs::File::options().read(true).share_mode(1).open(old.join("a.txt")).unwrap();
+    assert!(!engine::move_data(&old, &new) && get(&old, "a.txt").is_some() && !new.exists());
+    drop(held);
+    assert!(engine::move_data(&old, &new));
+}
