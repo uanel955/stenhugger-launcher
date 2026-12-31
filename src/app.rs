@@ -9,18 +9,18 @@ use std::time::{Duration, Instant};
 use stenhugger::backup::{Settings, Summary};
 use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
 use stenhugger::content::Mod;
-use stenhugger::engine::{home, Engine, Input, Instance, Overview, Phase, Status};
+use stenhugger::engine::{home, Engine, Input, Instance, Overview, Phase, Status, Tuning};
 use stenhugger::features::{self, Offer, ON_SCREEN};
 use stenhugger::files::Res;
 use stenhugger::launch::Level;
-use stenhugger::optimize::{gb, Plan, PROFILES};
+use stenhugger::optimize::{gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab { Overview, Mods, Perf, Backups, Setup, Log }
-pub const TABS: [(Tab, &str); 6] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Ydelse"), (Tab::Backups, "Kopier"), (Tab::Setup, "Opsætning"), (Tab::Log, "Log")];
+pub enum Tab { Overview, Mods, Perf, Backups, Log }
+pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Ydelse"), (Tab::Backups, "Kopier"), (Tab::Log, "Log")];
 const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Skærmbilleder", "screenshots"), ("Ressourcepakker", "resourcepacks"), ("Shaders", "shaderpacks"), ("Config", "config")];
 
 pub enum Ask { Delete, Export, Restore(Summary), DeleteBackup(Summary) }
@@ -28,6 +28,7 @@ pub enum Ask { Delete, Export, Restore(Summary), DeleteBackup(Summary) }
 pub enum Dialog {
     Add { plan: Adding, basis: Settings },
     Create { name: String, mc: String, fabric: bool, all: bool, error: String },
+    Rename { name: String, error: String, focus: bool },
     Login { code: Option<String>, busy: bool, error: String },
     Ask { what: Ask, check: bool },
 }
@@ -76,7 +77,7 @@ pub struct App {
     /// Valgte mods, og den, der sidst blev trykket på.
     pub marked: BTreeSet<String>,
     anchor: Option<String>,
-    pub form: Input,
+    pub form: Tuning,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
     pub welcome: Welcome,
@@ -100,7 +101,7 @@ impl App {
         let (tx, rx) = channel();
         let mut app = App {
             eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, updates: Updates::None, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
-            form: Input::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
+            form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), icons: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             selftest: None,
             #[cfg(feature = "selftest")]
@@ -147,7 +148,7 @@ impl App {
     }
 
     fn fill_form(&mut self) {
-        if let Some(i) = self.current() { self.form = as_input(&i); }
+        if let Some(i) = self.current() { self.form = tuning(&i); }
     }
 
     /// Henter tallene i toppanelet og den åbne fane. Svar til en instans, man har forladt, smides væk.
@@ -337,6 +338,11 @@ impl App {
     fn instance_menu(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         ui.set_min_width(190.0);
         if ui.button(if i.favorite { "Fjern fra favoritter" } else { "Gør til favorit" }).clicked() { ui.close_menu(); self.toggle_favorite(i); }
+        if ui.add_enabled(idle && !self.welcome.making, Button::new("Omdøb...")).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
+            ui.close_menu();
+            self.select(&i.id);
+            if self.is(&i.id) { self.dialog = Some(Dialog::Rename { name: i.name.clone(), error: String::new(), focus: true }); }
+        }
         if ui.add_enabled(idle && !self.welcome.making, Button::new(RichText::new("Slet instans...").color(RED))).on_disabled_hover_text("Vent, til instansen er færdig, eller luk spillet").clicked() {
             ui.close_menu();
             self.select(&i.id);
@@ -456,8 +462,9 @@ impl App {
         });
     }
 
-    fn overview(&mut self, ui: &mut Ui, i: &Instance) {
+    fn overview(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         self.facts_table(ui, i);
+        self.manage(ui, i, idle);
         ui.add_space(16.0);
         heading(ui, "Seneste verdener", INK);
         let facts = self.facts.clone().unwrap_or_default();
@@ -513,7 +520,7 @@ impl App {
         self.undo_line(ui, idle);
         self.updates_list(ui, i, idle);
         let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
-        if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Vælg Fabric under Opsætning."); }
+        if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under Find mods, så skifter den til Fabric."); }
         else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller lad fanen Ydelse foreslå nogle."); }
         ui.spacing_mut().item_spacing.y = 0.0;
         for m in &mods {
@@ -816,6 +823,7 @@ impl App {
             }
         }
         if let Some((plan, basis, ids)) = go { self.act(move |e, id| e.apply_plan(id, &plan, &basis, &ids).map(|_| "Ændringerne er udført. Du kan fortryde dem under Ydelse.".into())); }
+        self.memory(ui, i, idle);
     }
 
     fn backups_tab(&mut self, ui: &mut Ui, idle: bool) {
@@ -844,24 +852,15 @@ impl App {
         }
     }
 
-    fn setup_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        ui.set_max_width(680.0);
-        let width = ui.available_width();
-        field(ui, "Navn", &mut self.form.name, "", width);
+    /// Under tallene på Overblik: klon og alt det, man sjældent har brug for.
+    fn manage(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let half = (width - 14.0) / 2.0;
-            ui.spacing_mut().item_spacing.x = 14.0;
-            versions_box(ui, "opsaetning-mc", &self.versions, &mut self.form.mc, Some(&i.mc), false, half);
-            loader_box(ui, "opsaetning-loader", &mut self.form.fabric, half);
+            if button(ui, "Klon", Look::Plain, idle).on_hover_text("Lav en uafhængig kopi af instansen").clicked() { self.act(|e, id| e.clone_instance(id).map(|c| format!("{} er oprettet.", c.name))); }
+            if button(ui, if self.advanced { "- Avanceret" } else { "+ Avanceret" }, Look::Plain, true).clicked() { self.advanced = !self.advanced; }
         });
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| { ui.label(dim("Hukommelse")); ui.label(bold(gb(self.form.memory_mb)).color(INK)); });
-            ui.spacing_mut().slider_width = width;
-            ui.add(Slider::new(&mut self.form.memory_mb, 1024..=self.eng.max_mb).step_by(512.0).show_value(false).trailing_fill(true));
-        });
-        ui.add_space(4.0);
-        if button(ui, if self.advanced { "- Avanceret" } else { "+ Avanceret" }, Look::Plain, true).clicked() { self.advanced = !self.advanced; }
         if self.advanced {
+            let width = ui.available_width().min(680.0);
             let hw = self.eng.hardware_now();
             let name = |j: &stenhugger::system::Java| format!("Java {} · {}", j.version, j.exe.display());
             let javas = hw.as_ref().map(|h| h.javas.clone()).unwrap_or_default();
@@ -875,22 +874,42 @@ impl App {
                 });
             });
             field(ui, "Ekstra Java-argumenter", &mut self.form.jvm, "Tomt bruger Minecrafts egne", width);
-            ui.horizontal(|ui| {
+            // Kun Java herfra; hukommelsen gemmes under Ydelse.
+            let next = Tuning { memory_mb: i.memory_mb, ..self.form.clone() };
+            if button(ui, "Gem ændringer", Look::Accent, idle && next != tuning(i)).clicked() { self.act(move |e, id| e.tune_instance(id, &next)); }
+            ui.add_space(4.0);
+            ui.allocate_ui(vec2(width, 28.0), |ui| ui.horizontal(|ui| {
                 if button(ui, "Eksportér", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Export, check: false }); }
                 if button(ui, "Reparér filer", Look::Plain, idle).clicked() { self.play(true, None); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Slet instans", Look::Danger, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Delete, check: false }); });
-            });
+            }));
             ui.horizontal_wrapped(|ui| {
                 ui.label(dim("Åbn mappe:"));
                 for (name, dir) in FOLDERS { if link(ui, name).clicked() { self.open_folder(dir); } }
             });
         }
-        ui.add_space(8.0);
+    }
+
+    /// Nederst på Ydelse.
+    fn memory(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        ui.add_space(14.0);
+        heading(ui, "Hukommelse", INK);
+        let hw = self.eng.hardware_now();
+        let width = ui.available_width().min(680.0);
         ui.horizontal(|ui| {
-            // Lyser først op, når der er noget at gemme.
-            let changed = self.form != as_input(i);
-            if button(ui, "Gem ændringer", Look::Accent, idle && changed).clicked() { let f = self.form.clone(); self.act(move |e, id| e.update_instance(id, &f)); }
-            if button(ui, "Klon", Look::Plain, idle).on_hover_text("Lav en uafhængig kopi af instansen").clicked() { self.act(|e, id| e.clone_instance(id).map(|c| format!("{} er oprettet.", c.name))); }
+            ui.label(bold(gb(self.form.memory_mb)).size(22.0).color(INK));
+            if let Some(h) = &hw { ui.label(dim(format!("af maskinens {} GB", (h.ram_mb as f64 / 1024.0).round()))); }
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = width;
+            ui.add(Slider::new(&mut self.form.memory_mb, 1024..=self.eng.max_mb).step_by(512.0).show_value(false).trailing_fill(true));
+        });
+        let best = hw.as_ref().zip(self.facts.as_ref()).map(|(h, f)| recommend_memory(i.profile.as_deref().unwrap_or("balanced"), h.ram_mb, f.mods));
+        if let Some(b) = best { hint(ui, &format!("Anbefalet til denne instans: {}. Mere end det gør sjældent spillet hurtigere.", gb(b))); }
+        ui.horizontal(|ui| {
+            let next = Tuning { memory_mb: self.form.memory_mb, ..tuning(i) };
+            if button(ui, "Gem hukommelse", Look::Accent, idle && next != tuning(i)).clicked() { self.act(move |e, id| e.tune_instance(id, &next)); }
+            if let Some(b) = best.filter(|b| *b != self.form.memory_mb) { if button(ui, "Brug anbefalet", Look::Plain, true).clicked() { self.form.memory_mb = b; } }
         });
     }
 
@@ -919,11 +938,10 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 10.0;
                     match self.tab {
-                        Tab::Overview => self.overview(ui, i),
+                        Tab::Overview => self.overview(ui, i, idle),
                         Tab::Mods => self.mods_tab(ui, i, idle),
                         Tab::Perf => self.perf_tab(ui, i, idle),
                         Tab::Backups => self.backups_tab(ui, idle),
-                        Tab::Setup => self.setup_tab(ui, i, idle),
                         Tab::Log => self.log_tab(ui, &i.id),
                     }
                 });
@@ -1009,6 +1027,7 @@ impl App {
         let account = self.eng.state().account.as_ref().map(|a| a.name.clone());
         let title = match &d {
             Dialog::Create { .. } => "Ny instans".into(),
+            Dialog::Rename { .. } => format!("Omdøb {}", inst.as_ref().map_or("", |i| &i.name)),
             Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
             Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into() },
@@ -1035,6 +1054,19 @@ impl App {
                                 close = true;
                                 let (plan, basis) = (plan.clone(), basis.clone());
                                 then = Some(Box::new(move |a| { let text = format!("{} er tilføjet.", plan.title); a.act_then(move |e, id| e.add_found(id, &plan, &basis), move |a, snap| a.undo = Some((snap, text))); }));
+                            }
+                            close |= button(ui, "Annullér", Look::Plain, true).clicked();
+                        });
+                    }
+                    Dialog::Rename { name, error, focus } => {
+                        let r = field(ui, "Navn", name, "", 442.0);
+                        if std::mem::take(focus) { r.request_focus(); }
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if !error.is_empty() { ui.label(RichText::new(error.as_str()).color(RED)); }
+                        ui.horizontal(|ui| {
+                            if button(ui, "Omdøb", Look::Primary, true).clicked() || enter {
+                                if name.trim().is_empty() { *error = "Giv instansen et navn".into(); }
+                                else { close = true; let name = name.clone(); then = Some(Box::new(move |a| a.act(move |e, id| e.rename_instance(id, &name)))); }
                             }
                             close |= button(ui, "Annullér", Look::Plain, true).clicked();
                         });
@@ -1132,7 +1164,7 @@ impl App {
     }
 }
 
-fn as_input(i: &Instance) -> Input { Input { fabric: i.fabric(), name: i.name.clone(), mc: i.mc.clone(), memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() } }
+fn tuning(i: &Instance) -> Tuning { Tuning { memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() } }
 
 /// Knapper, der først ses, når musen er over rækken, eller tastaturet står på en af dem. `f` svarer på det sidste.
 fn on_hover(ui: &mut Ui, row: Rect, key: &str, f: impl FnOnce(&mut Ui) -> bool) {
@@ -1236,13 +1268,13 @@ fn choice(ui: &mut Ui, on: &mut bool, name: &str, right: &str, about: &str, enab
     r.clicked()
 }
 
-fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str, width: f32) {
+fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str, width: f32) -> Response {
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 3.0;
         let l = ui.label(dim(label));
-        ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY).hint_text(placeholder).margin(Margin::symmetric(8, 6)).text_color(INK)).labelled_by(l.id);
-    });
+        ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY).hint_text(placeholder).margin(Margin::symmetric(8, 6)).text_color(INK)).labelled_by(l.id)
+    }).inner
 }
 
 fn versions_box(ui: &mut Ui, id: &str, all: &[(String, bool)], value: &mut String, keep: Option<&str>, snapshots: bool, width: f32) {
@@ -1289,8 +1321,8 @@ impl eframe::App for App {
             self.notice = "Launcheren er ved at ændre filer. Luk den om et øjeblik.".into();
         }
         if self.dialog.is_none() && !self.welcome.open {
-            for (n, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().enumerate() {
-                if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) { self.show_tab(TABS[n].0); }
+            for ((tab, _), key) in TABS.iter().zip([Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]) {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) { self.show_tab(*tab); }
             }
         }
         SidePanel::left("instanser").exact_width(236.0).resizable(false).frame(Frame::new().fill(PANEL)).show_separator_line(true).show(ctx, |ui| self.sidebar(ui));

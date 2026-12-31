@@ -6,6 +6,7 @@ pub mod content;
 pub mod engine;
 pub mod features;
 pub mod files;
+pub mod folders;
 pub mod install;
 pub mod launch;
 pub mod modrinth;

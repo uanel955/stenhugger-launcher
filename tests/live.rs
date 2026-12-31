@@ -38,7 +38,7 @@ fn samme_kommandolinje_som_electron() {
 fn henter_og_starter_spillet() {
     let root = dir("spil");
     let inst = Installer::new(root.clone(), None);
-    let game = root.join("instances").join("x");
+    let game = root.join("instances").join(stenhugger::folders::name_for("Ærø & co, #1 (2)!")); // den slags navne skal Java kunne finde
     let loader = inst.fabric_loader("1.21.11").unwrap();
     let t = Instant::now();
     let prep = inst.prepare(PrepOptions { mc: "1.21.11", loader: Some(&loader), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: false, status: &|_, _, _| {} }).unwrap();

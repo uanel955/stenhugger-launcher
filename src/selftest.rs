@@ -71,8 +71,18 @@ impl Script {
         let steps: Vec<(&'static str, Option<[f32; 2]>, Action, Ready)> = vec![
             ("1-overblik", None, Box::new(|a| a.eng.fake_hardware(Hardware { cpu: "AMD Ryzen 7 5700X".into(), threads: 16, ram_mb: 16309, os: "Windows 11 Pro".into(), gpu: "NVIDIA GeForce RTX 4060".into(), vram_mb: 8188, javas: vec![] })), now()),
             ("1-menu", None, Box::new(|a| click(a, [90.0, 266.0], PointerButton::Secondary)), Box::new(|a| a.mouse.is_empty())),
+            ("1-omdoeb", None, Box::new(|a| click(a, [130.0, 318.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && matches!(a.dialog, Some(Dialog::Rename { .. })))),
+            ("1-omdoebt", None, Box::new(|a| {
+                a.dialog = None;
+                let id = a.selected.clone().unwrap();
+                a.eng.rename_instance(&id, "Bygge: hus?").unwrap();
+                assert!(a.eng.game_dir(&id).ends_with("Bygge hus") && a.eng.game_dir(&id).exists());
+                a.advanced = true;
+                a.form.jvm = "-XX:+UseZGC".into();
+            }), now()),
+            ("1-menu-igen", None, Box::new(|a| { a.advanced = false; click(a, [90.0, 266.0], PointerButton::Secondary) }), Box::new(|a| a.mouse.is_empty())),
             // Tryk på "Slet instans..." i menuen: Server 9 skal blive valgt, og dialogen skal spørge om netop den.
-            ("1-menu-slet", None, Box::new(|a| click(a, [130.0, 316.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_some())),
+            ("1-menu-slet", None, Box::new(|a| click(a, [130.0, 350.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_some())),
             ("2-mods", None, Box::new(|a| { a.dialog = None; let id = a.eng.state().instances[2].id.clone(); a.select(&id); a.show_tab(Tab::Mods); }), Box::new(|a| a.mods.is_some())),
             // Tryk på den første og så med Shift på den tredje: tre skal være valgt.
             ("2-valgt", None, Box::new(|a| { click(a, [450.0, 175.0], PointerButton::Primary); shift_click(a, [450.0, 255.0]); }), Box::new(|a| a.mouse.is_empty() && a.marked.len() == 3)),
@@ -88,10 +98,9 @@ impl Script {
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
             ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
-            ("4-kopier", None, tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
+            ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
+            ("4-kopier", Some([1024.0, 740.0]), tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
             ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
-            ("5-opsaetning", None, tab(Tab::Setup), now()),
-            ("5-avanceret", None, Box::new(|a| { a.advanced = true; a.form.memory_mb = 6144; }), now()),
             ("6-log", None, Box::new(move |a| {
                 a.dialog = None;
                 let i = id(a);

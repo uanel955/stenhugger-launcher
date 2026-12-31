@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use stenhugger::backup::{Backups, Make, Settings};
 use stenhugger::files::*;
 use stenhugger::version::*;
-use stenhugger::{catalog, content, engine, features, install, launch, optimize, system};
+use stenhugger::{catalog, content, engine, features, folders, install, launch, optimize, system};
 
 struct Tmp(PathBuf);
 impl Tmp { fn new() -> Self { let p = std::env::temp_dir().join(format!("sh-{}", new_id())); fs::create_dir_all(&p).unwrap(); Tmp(p) } }
@@ -207,8 +207,10 @@ fn laeser_den_gamle_udgaves_data() {
     let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
     assert_eq!((e.backups("a").unwrap()[0].mods, e.instance("b").unwrap().java), (1, "auto".into()));
     e.create_backup("b").unwrap();
-    e.update_instance("b", &engine::Input { name: "To igen".into(), mc: "1.8.9".into(), memory_mb: 2048, ..Default::default() }).unwrap();
-    let now = read_json(&t.0.join("instances.json")).unwrap();
+    e.rename_instance("b", "To igen").unwrap();
+    let mut now = read_json(&t.0.join("instances.json")).unwrap();
+    assert_eq!((now[0]["folder"].take(), now[1]["folder"].take()), (json!("Én"), json!("To igen")));
+    now[0].as_object_mut().unwrap().remove("folder");
     assert_eq!(now[0], old[0]);
     assert_eq!(now[1]["name"], "To igen");
     // En ødelagt liste må aldrig blive overskrevet af en tom.
@@ -305,4 +307,106 @@ fn fjern_flere_mods_og_fortryd() {
     assert_eq!(left(), ["b.jar"]);
     e.restore_backup(&i.id, &snap, false).unwrap();
     assert_eq!(left(), ["a.jar", "b.jar", "c.jar.disabled", "d.jar"]);
+}
+
+#[test]
+fn mappenavne() {
+    for (name, want) in [("123", "123"), ("Hej: med? dig", "Hej med dig"), ("Ærø & co.", "Ærø & co"), ("../..\\x", "....x"), ("...", "instans"), ("日本", "instans"), ("Wow!; 😀 ja", "Wow ja"),
+        ("con", "_con"), ("NUL.txt", "_NUL.txt"), ("com1", "_com1"), ("COM10", "COM10"), ("Console", "Console")] { assert_eq!(folders::name_for(name), want, "{name}"); }
+    assert!(folders::fits("123", "123") && folders::fits("123 (12)", "123") && !folders::fits("123 (kopi)", "123") && !folders::fits("1234", "123"));
+    for bad in ["", ".", "..", "a/b", "../x", "C:", "/x", "a/"] { assert!(!folders::valid(bad), "{bad}"); }
+}
+
+fn row(id: &str, name: &str) -> Value { json!({ "id": id, "name": name, "mc": "1.21.11", "loader": "fabric", "memoryMb": 2048 }) }
+fn start(t: &Tmp) -> std::sync::Arc<engine::Engine> { engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap() }
+
+/// Mapper, der hedder et id, får navn efter instansen. Verdener, mods og kopier følger med.
+#[test]
+fn gamle_mapper_faar_navne() {
+    let t = Tmp::new();
+    write_json(&t.0.join("instances.json"), &json!([row("id-1", "123"), row("id-2", "123"), row("id-3", "../../ude"), row("id-4", "optaget")])).unwrap();
+    for n in 1..=4 { put(&t.0, &format!("instances/id-{n}/saves/Verden/level.dat"), &format!("verden {n}")); put(&t.0, &format!("instances/id-{n}/mods/m{n}.jar"), "x"); }
+    put(&t.0, "instances/Optaget/fremmed.txt", "ikke vores");
+    let e = start(&t);
+    let names = |e: &engine::Engine| (1..=4).map(|n| e.game_dir(&format!("id-{n}")).file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let want = ["123", "123 (2)", "....ude", if cfg!(windows) { "optaget (2)" } else { "optaget" }];
+    assert_eq!(names(&e), want);
+    for n in 1..=4 {
+        let d = e.game_dir(&format!("id-{n}"));
+        assert_eq!((get(&d, "saves/Verden/level.dat").unwrap(), e.mods(&format!("id-{n}")).len(), t.0.join(format!("instances/id-{n}")).exists()), (format!("verden {n}"), 1, false));
+    }
+    assert_eq!(get(&t.0, "instances/Optaget/fremmed.txt").unwrap(), "ikke vores");
+    // Næste start flytter ikke rundt på noget, og en kopi fra før et navneskift kan stadig gendannes.
+    e.create_backup("id-1").unwrap();
+    let snap = e.backups("id-1").unwrap()[0].id.clone();
+    drop(e);
+    let e = start(&t);
+    assert_eq!(names(&e), want);
+    e.rename_instance("id-1", "Nyt navn").unwrap();
+    fs::remove_file(e.game_dir("id-1").join("saves/Verden/level.dat")).unwrap();
+    e.restore_backup("id-1", &snap, true).unwrap();
+    assert_eq!((get(&t.0, "instances/Nyt navn/saves/Verden/level.dat").unwrap(), e.instance("id-1").unwrap().name), ("verden 1".into(), "Nyt navn".into()));
+}
+
+#[test]
+fn omdoeb_og_ens_navne() {
+    let t = Tmp::new();
+    let e = start(&t);
+    let new = |name: &str| e.create_instance(&engine::Input { name: name.into(), mc: "1.21.11".into(), ..Default::default() }).unwrap().id;
+    let at = |id: &str| e.game_dir(id).file_name().unwrap().to_string_lossy().into_owned();
+    let (a, b) = (new("Hej"), new("Hej"));
+    put(&e.game_dir(&a), "options.txt", "a");
+    assert_eq!((at(&a), at(&b)), ("Hej".into(), "Hej (2)".into()));
+    e.rename_instance(&a, "HEJ").unwrap(); // kun store bogstaver er nye
+    assert_eq!((at(&a), get(&e.game_dir(&a), "options.txt").unwrap(), t.0.join("instances/HEJ").exists()), ("HEJ".into(), "a".into(), true));
+    let copy = e.clone_instance(&a).unwrap();
+    assert_eq!((at(&copy.id), get(&e.game_dir(&copy.id), "options.txt").unwrap(), at(&a)), ("HEJ (kopi)".into(), "a".into(), "HEJ".into()));
+    assert!(e.rename_instance(&a, "  ").is_err());
+    e.rename_instance(&a, "Væk").unwrap();
+    e.rename_instance(&b, "Hej igen").unwrap();
+    assert_eq!((at(&a), at(&b), fs::read_dir(t.0.join("instances")).unwrap().count()), ("Væk".into(), "Hej igen".into(), 3));
+    // Hukommelse og Java kan rettes; versionen og loaderen er de samme.
+    e.tune_instance(&a, &engine::Tuning { memory_mb: 1024, jvm: "-Dx=1".into(), java: "auto".into() }).unwrap();
+    let i = e.instance(&a).unwrap();
+    assert_eq!((i.memory_mb, i.jvm.as_str(), i.mc.as_str(), i.fabric()), (1024, "-Dx=1", "1.21.11", false));
+}
+
+/// Strømmen kan gå både før og efter, at mappen skifter navn. Verdenen skal findes begge gange.
+#[test]
+fn afbrudt_omdoebning_og_rettet_liste() {
+    for done in [false, true] {
+        let t = Tmp::new();
+        let mut r = row("id", "Ny");
+        (r["folder"], r["folderFrom"]) = (json!("Ny"), json!("Gammel"));
+        write_json(&t.0.join("instances.json"), &json!([r])).unwrap();
+        put(&t.0, if done { "instances/Ny/saves/V/level.dat" } else { "instances/Gammel/saves/V/level.dat" }, "verden");
+        let e = start(&t);
+        assert_eq!((get(&e.game_dir("id"), "saves/V/level.dat").unwrap(), e.game_dir("id")), ("verden".into(), t.0.join("instances").join("Ny")), "{done}");
+        assert_eq!(e.instance("id").unwrap().folder_from, None);
+    }
+    // En liste, der peger ud af mappen, bliver ikke fulgt.
+    let t = Tmp::new();
+    put(&t.0, "vigtigt/fil.txt", "rør mig ikke");
+    let mut r = row("id", "A");
+    (r["folder"], r["folderFrom"]) = (json!("../vigtigt"), json!("../vigtigt"));
+    write_json(&t.0.join("instances.json"), &json!([r])).unwrap();
+    assert!(start(&t).game_dir("id").starts_with(t.0.join("instances")));
+    assert_eq!(get(&t.0, "vigtigt/fil.txt").unwrap(), "rør mig ikke");
+}
+
+/// En mappe i brug beholder sit navn, og alt i den kan stadig findes. Næste start prøver igen.
+#[cfg(windows)]
+#[test]
+fn mappe_i_brug() {
+    let t = Tmp::new();
+    write_json(&t.0.join("instances.json"), &json!([row("id", "Navn")])).unwrap();
+    put(&t.0, "instances/id/saves/V/level.dat", "verden");
+    let held = fs::File::open(t.0.join("instances/id/saves/V/level.dat")).unwrap();
+    let e = start(&t);
+    assert_eq!(get(&e.game_dir("id"), "saves/V/level.dat").unwrap(), "verden");
+    let text = e.rename_instance("id", "Andet").unwrap();
+    assert!(text.contains("i brug") && e.instance("id").unwrap().name == "Andet" && get(&e.game_dir("id"), "saves/V/level.dat").is_some(), "{text}");
+    drop((held, e));
+    assert_eq!(get(&start(&t).game_dir("id"), "saves/V/level.dat").unwrap(), "verden");
+    assert!(t.0.join("instances/Andet").exists() && !t.0.join("instances/id").exists());
 }

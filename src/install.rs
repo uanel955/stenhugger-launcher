@@ -164,7 +164,7 @@ impl Installer {
 
         let (component, need) = need_of(&version);
         let java = match o.own_java {
-            Some(j) if j.major < need => return Err(format!("Minecraft {mc} kræver Java {need}, men instansen er sat til Java {}. Vælg \"Automatisk\" under Opsætning.", j.major)),
+            Some(j) if j.major < need => return Err(format!("Minecraft {mc} kræver Java {need}, men instansen er sat til Java {}. Vælg \"Automatisk\" under Avanceret på Overblik.", j.major)),
             Some(j) => j.exe,
             None => self.java(&component, cancel, o.full, &|d, t| (o.status)("Henter Java", d, t))?,
         };

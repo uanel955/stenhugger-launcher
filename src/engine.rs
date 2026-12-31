@@ -7,7 +7,7 @@ use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
 use crate::optimize::{self, gb, Applied, Plan, Target};
 use crate::system::{self, Hardware, Java};
-use crate::{catalog, features, pack};
+use crate::{catalog, features, folders, pack};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -44,12 +44,17 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub last_played: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub undo: Option<Undo>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub favorite: bool,
+    /// Mappens navn under instances. Mangler det, hedder mappen det samme som id'et.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub folder: Option<String>,
+    /// Mappens gamle navn, mens den omdøbes, så en afbrydelse midt i det kan redes ud.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub folder_from: Option<String>,
     /// Felter, en anden udgave af launcheren har skrevet, går ikke tabt.
     #[serde(flatten)] pub other: Map<String, Value>,
 }
 
 impl Instance {
     pub fn fabric(&self) -> bool { self.loader == "fabric" }
+    pub fn folder(&self) -> &str { self.folder.as_deref().filter(|f| folders::valid(f)).unwrap_or(&self.id) }
     pub fn used(&self) -> i64 { self.last_played.unwrap_or(self.created) }
     /// Det, en sikkerhedskopi husker om selve instansen (navnet er ikke en del af opsætningen).
     pub fn settings(&self) -> Settings {
@@ -66,9 +71,13 @@ impl Instance {
     }
 }
 
-/// Det, man kan rette i en instans.
+/// Det, en instans oprettes med. Version og loader ligger fast bagefter.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Input { pub name: String, pub mc: String, pub fabric: bool, pub memory_mb: u64, pub jvm: String, pub java: String }
+
+/// Det, man kan rette bagefter, ud over navnet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tuning { pub memory_mb: u64, pub jvm: String, pub java: String }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Phase { #[default] Idle, Installing, Running, Working }
@@ -116,7 +125,14 @@ impl Engine {
     pub fn new(root: PathBuf, wake: Box<dyn Fn() + Send + Sync>) -> Res<Arc<Engine>> {
         let file = root.join("instances.json");
         // Ingen fallback ved ødelagt fil: ellers ville næste gem overskrive listen over instanser.
-        let instances: Vec<Instance> = if file.exists() { serde_json::from_value(read_json(&file)?).map_err(|e| format!("{}: {e}", file.display()))? } else { vec![] };
+        let mut instances: Vec<Instance> = if file.exists() { serde_json::from_value(read_json(&file)?).map_err(|e| format!("{}: {e}", file.display()))? } else { vec![] };
+        for i in &mut instances {
+            // Blev en omdøbning afbrudt, før mappen nåede at skifte navn, ligger verdenerne stadig i den gamle.
+            let Some(from) = i.folder_from.take().filter(|f| folders::valid(f)) else { continue };
+            let at = |f: &str| root.join("instances").join(f).exists();
+            if at(&from) && !at(i.folder()) { i.folder = Some(from); }
+        }
+        let ids: Vec<String> = instances.iter().map(|i| i.id.clone()).collect();
         let account = read_json(&root.join("account-native.json")).ok().and_then(|v| {
             serde_json::from_slice(&system::protect(&B64.decode(v["data"].as_str()?).ok()?, true)?).ok()
         });
@@ -126,6 +142,8 @@ impl Engine {
             state: Mutex::new(State { instances, account, ..Default::default() }), hardware: Default::default(),
             max_mb: (system::memory().0 * 4 / 5 / 512 * 512).max(1024), root, wake,
         });
+        // Er en mappe i brug, beholder den sit navn til næste gang.
+        for id in &ids { let _ = engine.move_folder(id, false); }
         let e = engine.clone();
         std::thread::spawn(move || {
             let hw = system::detect();
@@ -147,7 +165,47 @@ impl Engine {
     pub fn fake_hardware(&self, hw: Hardware) { self.hardware(); *self.hardware.0.lock().unwrap() = Some(hw); }
 
     pub fn instance(&self, id: &str) -> Res<Instance> { self.state().get(id).cloned() }
-    pub fn game_dir(&self, id: &str) -> PathBuf { self.root.join("instances").join(id) }
+    fn place(&self, folder: &str) -> PathBuf { self.root.join("instances").join(folder) }
+    /// Tager selv låsen på tilstanden, så den må ikke være taget i forvejen.
+    pub fn game_dir(&self, id: &str) -> PathBuf { let s = self.state(); self.place(s.get(id).map_or(id, |i| i.folder())) }
+
+    /// Et ledigt mappenavn. `own` er instansen selv, som gerne må beholde sit.
+    fn free_folder(&self, s: &State, name: &str, own: Option<&Instance>) -> String {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase(); // Windows skelner ikke
+        folders::free(&folders::name_for(name), |f| {
+            if own.is_some_and(|o| same(o.folder(), f)) { return false; }
+            fs::symlink_metadata(self.place(f)).is_ok() || s.instances.iter().any(|i| own.is_none_or(|o| o.id != i.id) && same(i.folder(), f))
+        })
+    }
+
+    /// Laver en ny, tom mappe til en instans, der endnu ikke er på listen.
+    fn claim(&self, inst: &mut Instance) -> Res<PathBuf> {
+        let s = self.state(); // holdes, så to nye instanser ikke kan få samme navn
+        let folder = self.free_folder(&s, &inst.name, None);
+        let dir = self.place(&folder);
+        fs::create_dir_all(dir.parent().unwrap()).and_then(|_| fs::create_dir(&dir)).map_err(io)?;
+        (inst.folder, inst.folder_from) = (Some(folder), None);
+        Ok(dir)
+    }
+
+    /// Giver mappen navn efter instansen. `exact` fjerner også et nummer, der ikke længere er brug for.
+    /// Listen gemmes både før og efter, så den altid kan finde mappen, uanset hvornår det bliver afbrudt.
+    fn move_folder(&self, id: &str, exact: bool) -> Res<()> {
+        let mut s = self.state();
+        let n = s.instances.iter().position(|i| i.id == id).ok_or("Instansen findes ikke længere")?;
+        let before = s.instances[n].clone();
+        let old = before.folder().to_string();
+        if !exact && folders::fits(&old, &folders::name_for(&before.name)) { return Ok(()); }
+        let new = self.free_folder(&s, &before.name, Some(&before));
+        if new == old { return Ok(()); }
+        (s.instances[n].folder, s.instances[n].folder_from) = (Some(new.clone()), Some(old.clone()));
+        if let Err(e) = self.save(&s) { s.instances[n] = before; return Err(e); }
+        let from = self.place(&old);
+        let moved = if from.exists() { fs::rename(&from, self.place(&new)).map_err(io) } else { Ok(()) };
+        if moved.is_err() { s.instances[n] = before; } else { s.instances[n].folder_from = None; }
+        let _ = self.save(&s); // lykkes det ikke, reder næste start det ud
+        moved
+    }
 
     fn save(&self, s: &State) -> Res<()> { write_json(&self.root.join("instances.json"), &s.instances) }
     /// Retter en instans og gemmer listen.
@@ -204,18 +262,16 @@ impl Engine {
         self.exclusive(id, "Tager sikkerhedskopi", |inst| { self.backup(&inst, reason, true)?; f(&self.game_dir(id)) })
     }
 
-    fn clean(&self, i: &Input) -> Res<Input> {
-        let name: String = i.name.trim().chars().take(40).collect();
-        if name.is_empty() { return Err("Giv instansen et navn".into()); }
-        if i.mc.is_empty() || i.mc.contains("..") || !i.mc.chars().all(|c| c.is_ascii_alphanumeric() || "_.- ".contains(c)) { return Err("Vælg en Minecraft-version".into()); }
-        let java = if i.java.is_empty() { auto() } else { i.java.clone() };
-        let memory_mb = if i.memory_mb == 0 { 4096 } else { i.memory_mb }.clamp(512, self.max_mb.max(512));
-        Ok(Input { name, java, memory_mb, jvm: i.jvm.chars().take(2000).collect(), ..i.clone() })
+    fn clean_tuning(&self, t: &Tuning) -> Tuning {
+        let memory_mb = if t.memory_mb == 0 { 4096 } else { t.memory_mb }.clamp(512, self.max_mb.max(512));
+        Tuning { memory_mb, jvm: t.jvm.chars().take(2000).collect(), java: if t.java.is_empty() { auto() } else { t.java.clone() } }
     }
 
     fn fresh(&self, i: &Input) -> Res<Instance> {
-        let c = self.clean(i)?;
-        Ok(Instance { id: new_id(), name: c.name, mc: c.mc, loader: if c.fabric { "fabric" } else { "vanilla" }.into(), memory_mb: c.memory_mb, jvm: c.jvm, java: c.java, created: now_ms(), ..Default::default() })
+        let name = clean_name(&i.name)?;
+        if i.mc.is_empty() || i.mc.contains("..") || !i.mc.chars().all(|c| c.is_ascii_alphanumeric() || "_.- ".contains(c)) { return Err("Vælg en Minecraft-version".into()); }
+        let t = self.clean_tuning(&Tuning { memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() });
+        Ok(Instance { id: new_id(), name, mc: i.mc.clone(), loader: if i.fabric { "fabric" } else { "vanilla" }.into(), memory_mb: t.memory_mb, jvm: t.jvm, java: t.java, created: now_ms(), ..Default::default() })
     }
 
     fn add(&self, inst: Instance) -> Res<Instance> { let mut s = self.state(); s.instances.push(inst.clone()); self.save(&s)?; Ok(inst) }
@@ -227,16 +283,15 @@ impl Engine {
     }
 
     pub fn create_instance(&self, i: &Input) -> Res<Instance> {
-        let inst = self.fresh(i)?;
-        fs::create_dir_all(self.game_dir(&inst.id)).map_err(io)?;
-        self.add(inst)
+        let mut inst = self.fresh(i)?;
+        let dir = self.claim(&mut inst)?;
+        self.add(inst).inspect_err(|_| { let _ = fs::remove_dir(&dir); })
     }
 
     /// Velkomsten: instansen kommer først på listen, når alt er hentet. `progress` får tekst, hentet og samlet.
     pub fn create_starter(&self, name: &str, mc: &str, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Instance> {
         let mut inst = self.fresh(&Input { name: name.into(), mc: mc.into(), ..Default::default() })?;
-        let dir = self.game_dir(&inst.id);
-        fs::create_dir_all(&dir).map_err(io)?;
+        let dir = self.claim(&mut inst)?;
         let made = features::install(&dir, mc, ids, progress).and_then(|fabric| {
             if fabric { inst.loader = "fabric".into(); }
             inst.memory_mb = optimize::recommend_memory("balanced", self.hardware().ram_mb, ids.len());
@@ -247,22 +302,28 @@ impl Engine {
         made
     }
 
-    pub fn update_instance(&self, id: &str, input: &Input) -> Res<String> {
+    /// Mappen følger med navnet.
+    pub fn rename_instance(&self, id: &str, name: &str) -> Res<String> {
+        self.exclusive(id, "Omdøber", |inst| {
+            let name = clean_name(name)?;
+            if name == inst.name { return Ok(String::new()); }
+            self.edit(id, |i| i.name = name)?;
+            // Et virusprogram eller Stifinder kan holde på mappen et øjeblik.
+            for n in 0..6 {
+                if n > 0 { std::thread::sleep(Duration::from_millis(150)); }
+                if self.move_folder(id, true).is_ok() { return Ok("Navnet er ændret.".into()); }
+            }
+            Ok("Navnet er ændret. Mappen er i brug og får sit nye navn, næste gang du åbner launcheren.".into())
+        })
+    }
+
+    /// Hukommelse og Java. Minecraft-versionen og loaderen kan ikke ændres her.
+    pub fn tune_instance(&self, id: &str, t: &Tuning) -> Res<String> {
         self.exclusive(id, "Gemmer", |inst| {
-            let next = self.clean(input)?;
+            let next = self.clean_tuning(t);
             if next.java != "auto" && next.java != inst.java && !self.hardware().javas.iter().any(|j| j.exe.to_string_lossy() == next.java) { return Err("Vælg en Java fra listen".into()); }
-            let moved = next.mc != inst.mc;
-            let other_loader = next.fabric != inst.fabric();
-            if moved || other_loader { self.backup(&inst, &if moved { format!("Før skift til {}", next.mc) } else { "Før skift af mod-loader".into() }, true)?; }
-            self.edit(id, |i| {
-                i.name = next.name; i.mc = next.mc; i.memory_mb = next.memory_mb; i.jvm = next.jvm; i.java = next.java;
-                i.loader = if next.fabric { "fabric" } else { "vanilla" }.into();
-                if moved || other_loader { i.loader_version = None; }
-                // Fortryd ville ellers nedgradere Minecraft under verdener, der er åbnet i den nye. Kopien findes stadig.
-                if moved { i.undo = None; }
-            })?;
-            let mods = if moved { list_mods(&self.game_dir(id)).iter().filter(|m| m.enabled).count() } else { 0 };
-            Ok(if mods > 0 { format!("Dine {mods} mods er lavet til den gamle version og skal måske opdateres. En sikkerhedskopi ligger under Kopier.") } else { "Ændringerne er gemt.".into() })
+            self.edit(id, |i| { i.memory_mb = next.memory_mb; i.jvm = next.jvm; i.java = next.java; })?;
+            Ok("Ændringerne er gemt.".into())
         })
     }
 
@@ -284,8 +345,8 @@ impl Engine {
     pub fn clone_instance(&self, id: &str) -> Res<Instance> {
         self.exclusive(id, "Kopierer instansen", |inst| {
             let name = format!("{} (kopi)", inst.name.chars().take(32).collect::<String>());
-            let copy = Instance { id: new_id(), name, created: now_ms(), undo: None, last_played: None, favorite: false, ..inst };
-            let to = self.game_dir(&copy.id);
+            let mut copy = Instance { id: new_id(), name, created: now_ms(), undo: None, last_played: None, favorite: false, ..inst };
+            let to = self.claim(&mut copy)?;
             if let Err(e) = copy_dir(&self.game_dir(id), &to) { let _ = fs::remove_dir_all(&to); return Err(e); }
             self.add(copy)
         })
@@ -323,7 +384,7 @@ impl Engine {
         let hw = self.hardware();
         let mods = list_mods(&self.game_dir(id));
         let (all, idle) = { let s = self.state(); (s.instances.clone(), !s.active.contains_key(id)) };
-        let mut worlds: Vec<WorldRef> = all.iter().flat_map(|i| list_worlds(&self.game_dir(&i.id)).into_iter().map(|world| WorldRef { world, instance: i.id.clone(), instance_name: i.name.clone() })).collect();
+        let mut worlds: Vec<WorldRef> = all.iter().flat_map(|i| list_worlds(&self.place(i.folder())).into_iter().map(|world| WorldRef { world, instance: i.id.clone(), instance_name: i.name.clone() })).collect();
         worlds.sort_by(|a, b| b.world.played.cmp(&a.world.played));
         worlds.truncate(6);
         let on: Vec<&Mod> = mods.iter().filter(|m| m.enabled).collect();
@@ -472,7 +533,7 @@ impl Engine {
 
     fn own_java(&self, inst: &Instance) -> Res<Option<Java>> {
         if inst.java == "auto" { return Ok(None); }
-        self.hardware().javas.into_iter().find(|j| j.exe.to_string_lossy() == inst.java).map(Some).ok_or("Den valgte Java er ikke længere installeret. Vælg \"Automatisk\" under Opsætning.".into())
+        self.hardware().javas.into_iter().find(|j| j.exe.to_string_lossy() == inst.java).map(Some).ok_or("Den valgte Java er ikke længere installeret. Vælg \"Automatisk\" under Avanceret på Overblik.".into())
     }
 
     /// Henter det, der mangler, og starter spillet. Vender tilbage, når spillet er lukket.
@@ -560,6 +621,11 @@ impl Engine {
 
 struct Defer<F: Fn()>(F);
 impl<F: Fn()> Drop for Defer<F> { fn drop(&mut self) { (self.0)(); } }
+
+fn clean_name(name: &str) -> Res<String> {
+    let name: String = name.trim().chars().take(40).collect();
+    if name.is_empty() { Err("Giv instansen et navn".into()) } else { Ok(name.trim_end().into()) }
+}
 
 fn copy_dir(from: &Path, to: &Path) -> Res<()> {
     fs::create_dir_all(to).map_err(io)?;
