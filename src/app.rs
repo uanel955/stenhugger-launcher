@@ -24,7 +24,7 @@ pub use wizard::{Stage, Welcome};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab { Overview, Mods, Perf, Backups, Log }
-pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Presets"), (Tab::Backups, "Kopier"), (Tab::Log, "Log")];
+pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Presets"), (Tab::Backups, "Tidligere versioner"), (Tab::Log, "Log")];
 const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Skærmbilleder", "screenshots"), ("Ressourcepakker", "resourcepacks"), ("Shaders", "shaderpacks"), ("Config", "config")];
 
 pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary) }
@@ -968,7 +968,7 @@ impl App {
                         let (text, yes, look, extra) = match what {
                             Ask::Delete => ("Verdener og mods flyttes til papirkurven, så du kan hente dem tilbage derfra. Instansens sikkerhedskopier slettes for altid.".into(), "Slet instans", Look::Danger, None),
                             Ask::PresetOff => (if inst.as_ref().is_some_and(|i| i.undo.is_some()) {
-                                "Mods, config og indstillinger bliver, som de var før presettet. Mods, du selv har tilføjet siden, forsvinder også. Dine verdener røres ikke, og det nuværende gemmes først som en kopi under Kopier."
+                                "Mods, config og indstillinger bliver, som de var før presettet. Mods, du selv har tilføjet siden, forsvinder også. Dine verdener røres ikke, og det nuværende gemmes først som en kopi under Tidligere versioner."
                             } else { "Kopien fra før presettet er væk, så dets mods bliver liggende. Du kan fjerne dem under Mods." }.into(), "Slå fra", Look::Primary, None),
                             Ask::Export => ("Pakken (.mrpack) kan åbnes i blandt andet Prism Launcher og Modrinth App. Config-filer følger med, så tjek dem for private oplysninger, før du deler.".into(), "Vælg placering", Look::Primary, Some("Tag verdener med")),
                             Ask::DeleteBackup(b) => (format!("Kopien fra {} kan ikke hentes tilbage.", ago(b.at)), "Slet kopi", Look::Danger, None),

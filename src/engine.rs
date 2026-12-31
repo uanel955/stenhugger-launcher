@@ -446,7 +446,7 @@ impl Engine {
                 Ok(()) => Ok(snapshot),
                 Err(e) => Err(match self.backups.restore(id, &dir, &snapshot, false, &inst.settings(), &[], &|_, _| {}) {
                     Ok(_) => format!("{e} Instansen er sat tilbage, som den var."),
-                    Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"{reason}\" under Kopier."),
+                    Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"{reason}\" under Tidligere versioner."),
                 }),
             }
         })
@@ -510,7 +510,7 @@ impl Engine {
             }));
             result.map_err(|e| match self.backups.restore(id, &dir, &snapshot, false, &inst.settings(), &[], &|_, _| {}) {
                 Ok(_) => format!("{e} Instansen er sat tilbage, som den var."),
-                Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"Før presettet {name}\" under Kopier."),
+                Err(b) => format!("{e} Den kunne heller ikke sættes tilbage ({b}). Brug kopien \"Før presettet {name}\" under Tidligere versioner."),
             })
         })
     }
