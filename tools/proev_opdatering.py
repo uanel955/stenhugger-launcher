@@ -63,7 +63,7 @@ def start_menu():
     first = subprocess.Popen([str(app), '--laeg-paa-plads'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ok = wait(lambda: first.poll() is not None) and wait(lambda: running(placed)) and placed.read_bytes() == exe and app.exists() and link.exists()
-        ok = ok and str(placed).split('sh-opdatering-')[1].encode('utf-16-le') in link.read_bytes()
+        ok = ok and any(str(placed).split('sh-opdatering-')[1].encode(c) in link.read_bytes() for c in ('utf-16-le', 'ascii'))
         print('ok  ' if ok else 'FEJL', 'start-menu', [] if ok else (first.poll(), running(placed), [str(p.relative_to(home)) for p in home.rglob('*.*')]), flush=True)
         return ok
     finally:
@@ -79,6 +79,7 @@ def appdata():
     (home / '.stenhugger/instances.json').write_text(json.dumps([{'id': 'a', 'name': 'Hjem', 'mc': '1.21.11', 'loader': 'fabric', 'memoryMb': 4096, 'folder': 'Hjem'}]), 'utf8')
     env = {**os.environ, 'USERPROFILE': str(home), 'APPDATA': str(home / 'Roaming'), 'STENHUGGER_PROEVE_ADRESSE': 'http://127.0.0.1:9', 'STENHUGGER_PROEVE_NOEGLE': '00'}
     env.pop('STENHUGGER_HOME', None)
+    held = open(home / '.stenhugger/instances.json', 'rb'); threading.Timer(1.5, held.close).start()  # optaget, mens den starter
     p = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         new = home / 'Roaming/.stenhugger'

@@ -130,7 +130,17 @@ fn places() -> (PathBuf, PathBuf) {
 fn in_use(dir: &Path) -> bool { dir.join("instances.json").exists() }
 
 /// De første udgaver havde mappen direkte i brugerens mappe. Kaldes, før noget i den er åbnet.
-pub fn move_home() { if std::env::var_os("STENHUGGER_HOME").is_none() { let (old, new) = places(); move_data(&old, &new); } }
+/// Et andet program, fx en virusscanner, kan holde mappen optaget et øjeblik, så der prøves i op til tre sekunder.
+pub fn move_home() {
+    if std::env::var_os("STENHUGGER_HOME").is_some() { return; }
+    let (old, new) = places();
+    for _ in 0..12 {
+        if move_data(&old, &new) || !in_use(&old) || in_use(&new) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let why = fs::rename(&old, &new).err().map_or("ukendt grund".into(), |e| e.to_string());
+    if in_use(&old) { let _ = fs::write(old.join("flytning.log"), format!("Kunne ikke flyttes til {}: {why}\n", new.display())); }
+}
 
 /// Flytter hele mappen på én gang eller slet ikke. Er en fil i brug, bliver den liggende til næste start.
 pub fn move_data(old: &Path, new: &Path) -> bool {
