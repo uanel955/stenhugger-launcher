@@ -340,29 +340,16 @@ impl App {
         let s = self.status(&i.id);
         let on = !self.welcome.open && self.is(&i.id);
         let (rect, r) = hit(ui, vec2(ui.available_width(), 48.0), &i.name, Some(on));
-        // Stjernen ligger oven på rækken og får sine egne tryk.
-        let spot = Rect::from_min_max(pos2(rect.right() - 34.0, rect.top()), rect.max);
-        let star = ui.interact(spot, r.id.with("stjerne"), Sense::click());
-        star.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, i.favorite, format!("{} er favorit", i.name)));
-        let over = r.contains_pointer();
-        if on || over { ui.painter().rect_filled(rect, 0.0, LIFT); }
+        if on || r.contains_pointer() { ui.painter().rect_filled(rect, 0.0, LIFT); }
         if on { ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0.0, COPPER); }
         let pic = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - 13.5), vec2(27.0, 27.0));
         ui.painter().image(self.block(&i.id), pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        let row = Rect::from_min_max(pos2(pic.right() + 10.0, rect.top() + 6.0), pos2(spot.left(), rect.top() + 25.0));
+        let row = Rect::from_min_max(pos2(pic.right() + 10.0, rect.top() + 6.0), pos2(rect.right() - 12.0, rect.top() + 25.0));
         line(ui, row, &i.name, bold_font(SIZE), INK);
         let sub = match s.phase { Phase::Running => "Kører".into(), Phase::Installing => "Henter filer".into(), Phase::Working => "Arbejder".into(), Phase::Idle => describe(i) };
         line(ui, row.translate(vec2(0.0, 17.0)), &sub, font(12.5), if s.phase == Phase::Idle { DIM } else { PATINA });
-        if i.favorite || on || over || star.has_focus() {
-            let color = if star.hovered() { COPPER_LIT } else if i.favorite { COPPER } else { DIM };
-            draw_star(ui, spot.center() - vec2(2.0, 0.0), 7.5, color, i.favorite);
-        }
-        focus_ring(ui, &star);
-        // Samme menu, uanset om man rammer rækken eller stjernen.
-        for spot in [&r, &star] { spot.context_menu(|ui| self.instance_menu(ui, i, s.phase == Phase::Idle)); }
-        let star = star.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if i.favorite { "Fjern fra favoritter" } else { "Gør til favorit" });
-        if star.clicked() { self.toggle_favorite(i); }
-        else if r.clicked() { self.select(&i.id); }
+        r.context_menu(|ui| self.instance_menu(ui, i, s.phase == Phase::Idle));
+        if r.clicked() { self.select(&i.id); }
     }
 
     /// Bjælken nederst: hvad der sker lige nu, og knappen, der starter eller stopper det.
@@ -1129,22 +1116,6 @@ fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, name: &str, right: &str, wh
 fn side_title(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     line(ui, rect.translate(vec2(14.0, 0.0)), text, font(12.5), DIM);
-}
-
-/// Tegnet i hånden, så den ikke afhænger af, om skriften har tegnet.
-fn draw_star(ui: &Ui, c: Pos2, size: f32, color: Color32, filled: bool) {
-    let points: Vec<Pos2> = (0..10).map(|n| {
-        let (a, r) = (n as f32 * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2, if n % 2 == 0 { size } else { size * 0.45 });
-        c + vec2(a.cos(), a.sin()) * r
-    }).collect();
-    if filled {
-        let mut m = Mesh::default();
-        m.colored_vertex(c, color);
-        for p in &points { m.colored_vertex(*p, color); }
-        for n in 0..10 { m.add_triangle(0, n + 1, (n + 1) % 10 + 1); }
-        ui.painter().add(m);
-    }
-    ui.painter().add(Shape::closed_line(points, Stroke::new(1.0_f32, color)));
 }
 
 fn count(n: u64) -> String {
