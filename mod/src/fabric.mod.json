@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "stenhugger-counter",
+  "version": "1.0.0",
+  "name": "Stenhugger FPS & CPS",
+  "description": "Shows frames and clicks per second in the corner. Nothing else.",
+  "authors": ["Stenhugger"],
+  "contact": { "sources": "https://github.com/uanel955/stenhugger-launcher" },
+  "license": "GPL-3.0-only",
+  "icon": "assets/stenhugger-counter/icon.png",
+  "environment": "client",
+  "mixins": ["stenhugger-counter.mixins.json"],
+  "depends": { "minecraft": "VERSIONS" }
+}

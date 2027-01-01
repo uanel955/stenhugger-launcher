@@ -1,0 +1,1 @@
+{ "required": false, "package": "stenhugger.taeller", "compatibilityLevel": "JAVA_21", "client": ["HudMixin", "MouseMixin"], "injectors": { "defaultRequire": 0 } }

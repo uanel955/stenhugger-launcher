@@ -12,7 +12,15 @@ pub struct ModInfo { pub slug: &'static str, pub name: &'static str, pub why: &'
 
 const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo { ModInfo { slug, name, why, shader: false, excludes: None } }
 
-static MODS: [ModInfo; 13] = [
+/// Vores egen lille mod med FPS og CPS. Den ligger i launcheren og hentes ikke. Kilden er i mappen `mod`.
+pub const COUNTER: &str = "stenhugger-counter";
+const COUNTER_FILE: &str = "stenhugger-fps-cps-1.0.0.jar";
+fn counter(mc: &str) -> Option<&'static [u8]> {
+    if mc.starts_with("26.") { Some(include_bytes!("../assets/stenhugger-fps-cps-26.jar")) }
+    else if mc == "1.21" || mc.starts_with("1.21.") { Some(include_bytes!("../assets/stenhugger-fps-cps-1.21.jar")) } else { None }
+}
+
+static MODS: [ModInfo; 17] = [
     m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
     m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
     m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
@@ -23,18 +31,23 @@ static MODS: [ModInfo; 13] = [
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
     m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
-    m("evergreenhud", "FPS og CPS på skærmen", "Viser billeder og klik i sekundet i hjørnet. Højre Shift åbner en menu med indstillinger for dine mods."),
+    m("badoptimizations", "BadOptimizations", "Sparer arbejde, der ikke har med tegning at gøre, så processoren får mindre at lave."),
+    m("dynamic-fps", "Dynamic FPS", "Bruger næsten ingen kræfter, når spillet ligger i baggrunden."),
+    m("modmenu", "Mod Menu", "En knap i spillets menu, hvor du kan se dine mods og ændre deres indstillinger."),
+    m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet og ikke andet."),
+    m("evergreenhud", "EvergreenHUD og OneConfig", "Viser FPS og CPS og åbner en stor menu på højre Shift."),
     m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
 ];
 fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
 
-pub const CORE: [&str; 5] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast"];
+pub const CORE: [&str; 7] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "badoptimizations", "dynamic-fps"];
 
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str] }
 
-pub static PROFILES: [Profile; 3] = [
-    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders. Menu på højre Shift.", extra: &["ok-zoomer", "evergreenhud", "gamma-utils", "iris"], experimental: &[] },
+pub static PROFILES: [Profile; 4] = [
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders.", extra: &["modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris"], experimental: &[] },
+    Profile { id: "lunar", name: "Lunar-stil", about: "Founder's choice med en stor menu på højre Shift.", extra: &["evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[] },
     Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"] },
     Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"] },
 ];
@@ -138,7 +151,9 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
     let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
     let installed = installed_projects(game_dir)?;
     let found: Mutex<HashMap<&str, (Value, String)>> = Mutex::default();
-    pool(&wanted, 8, &|| {}, |(m, _)| {
+    let mods = list_mods(game_dir);
+    let online: Vec<_> = wanted.iter().filter(|(m, _)| m.slug != COUNTER).collect();
+    pool(&online, 8, &|| {}, |(m, _)| {
         if let Some(v) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })? {
             let note = dependency_note(&v)?;
             found.lock().unwrap().insert(m.slug, (v, note));
@@ -147,6 +162,15 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
     })?;
     let mut found = found.into_inner().unwrap();
     for (m, experimental) in wanted {
+        if m.slug == COUNTER {
+            if counter(t.mc).is_none() { out.unavailable.push(m.name.into()); continue; }
+            let have = mods.iter().find(|x| x.id == COUNTER);
+            if have.is_some_and(|h| h.enabled) { out.in_place.push(m.name.into()); continue; }
+            let swaps = if mods.iter().any(|x| x.enabled && x.id == "evergreenhud") { " EvergreenHUD og OneConfig bliver slået fra, så tallene ikke står der to gange." } else { "" };
+            let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", "1.0.0") };
+            out.changes.push(Change::new(COUNTER, Kind::Mod, m.name, from, to, &format!("{}{swaps}", m.why)));
+            continue;
+        }
         let Some((v, needs)) = found.remove(m.slug) else { out.unavailable.push(m.name.into()); continue };
         let have = installed.get(v["project_id"].as_str().unwrap_or(""));
         if have.is_some_and(|h| h.enabled) { out.in_place.push(m.name.into()); continue; }
@@ -268,13 +292,23 @@ pub struct Applied { pub fabric: bool, pub memory_mb: Option<u64>, pub auto_java
 pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String], progress: &(dyn Fn(u64, u64) + Sync)) -> Res<Applied> {
     let picked: Vec<&Change> = plan.changes.iter().filter(|c| ids.contains(&c.id)).collect();
     for c in &picked { if let Some(x) = c.excludes.filter(|x| ids.iter().any(|i| i == x)) { return Err(format!("Vælg enten {} eller {}, ikke begge", c.title, info(x).map_or(x, |m| m.name))); } }
-    let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), dir: if info(&c.id).is_some_and(|m| m.shader) { "shaderpacks" } else { "mods" }, pinned: false }).collect();
+    let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod && c.id != COUNTER).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), dir: if info(&c.id).is_some_and(|m| m.shader) { "shaderpacks" } else { "mods" }, pinned: false }).collect();
     if mods.iter().any(|m| m.dir == "mods") && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
 
     install_picks(game_dir, &resolve_mods(mods, mc, "fabric")?, progress)?;
     // Tællerne og fullbright skal kunne ses fra første start. Egne indstillinger bliver ikke overskrevet.
     let has = |id: &str| ids.iter().any(|i| i == id);
     first_look(game_dir, has("evergreenhud"), has("gamma-utils"))?;
+    // Kun én af de to tællere ad gangen.
+    let off: &[&str] = if has(COUNTER) { &["evergreenhud", "oneconfig", "polycompose"] } else if has("evergreenhud") { &[COUNTER] } else { &[] };
+    let now = list_mods(game_dir);
+    if !has(COUNTER) || now.iter().any(|m| m.id == "evergreenhud") {
+        for m in now.iter().filter(|m| m.enabled && off.contains(&m.id.as_str())) { set_mod_enabled(game_dir, &m.file, false)?; }
+    }
+    if has(COUNTER) {
+        for m in now.iter().filter(|m| m.id == COUNTER) { fs::remove_file(game_dir.join("mods").join(&m.file)).map_err(io)?; }
+        write_file(&game_dir.join("mods").join(COUNTER_FILE), counter(mc).ok_or("Tælleren findes ikke til denne version")?)?;
+    }
 
     let mut done = Applied::default();
     for c in picked {

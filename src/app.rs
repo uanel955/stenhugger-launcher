@@ -18,7 +18,7 @@ use stenhugger::modrinth;
 use stenhugger::version::Loader;
 use stenhugger::startmenu::{self, Place};
 use stenhugger::update::Release;
-use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
+use stenhugger::optimize::{Change, Kind, COUNTER, gb, recommend_memory, Plan, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
@@ -1268,7 +1268,9 @@ fn show_licenses() {
     let file = home().join("licenser.txt");
     if write_file(&file, include_bytes!("../assets/licenser.txt")).is_ok() { let _ = open::that_detached(file); }
 }
-fn open_page(project: &str) { browse(&modrinth::page(project)); }
+fn open_page(project: &str) {
+    if project == COUNTER { browse("https://github.com/uanel955/stenhugger-launcher/tree/main/mod"); } else { browse(&modrinth::page(project)); }
+}
 
 /// Et lille (i) efter et navn, der er `w` bredt på linjen `at`. Sand, når der er trykket på det.
 fn info(ui: &mut Ui, at: Rect, w: f32, name: &str) -> bool {

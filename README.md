@@ -54,6 +54,8 @@ Everything is Rust, and the interface uses egui. Comments in the code are in Dan
 
 If you publish your own version, use your own Microsoft app registration (`CLIENT_ID` in `src/engine.rs`) and your own update address and key (`src/update.rs`).
 
+The small FPS and CPS mod in `assets` is our own. Its source is in `mod`, and `mod/byg.py` builds it with a JDK.
+
 ## Publishing an update
 
 1. Raise the version in `Cargo.toml`, and push a tag with the same number, such as `v1.0.0`. GitHub then builds the program.

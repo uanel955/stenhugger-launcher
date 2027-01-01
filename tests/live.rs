@@ -153,8 +153,8 @@ fn presets_til_og_fra() {
     let back = e.instance(&i.id).unwrap();
     assert_eq!((back.fabric(), back.memory_mb, e.mods(&i.id).len()), (false, 2048, 0));
 
-    // Founder's choice, og så et andet oveni: slås det fra, er alt som før det første.
-    for p in ["founder", "fps"] {
+    // Flere presets oven på hinanden: slås det sidste fra, er alt som før det første.
+    for p in ["founder", "lunar", "fps"] {
         let (plan, basis) = e.plan(&i.id, p).unwrap();
         assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
         let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
@@ -172,6 +172,24 @@ fn presets_til_og_fra() {
     assert_eq!((back.fabric(), back.memory_mb, back.profile, back.undo.is_none(), e.mods(&i.id).len()), (false, 2048, None, true, 0));
     let known = e.fabric_versions().unwrap();
     assert!(known.contains("1.21.11") && !known.contains("1.8.9"));
+}
+
+/// Founder's choice har vores egen tæller, Lunar-stil har EvergreenHUD. Man får aldrig begge på én gang.
+#[test]
+#[ignore]
+fn kun_en_taeller_ad_gangen() {
+    let e = Engine::new(dir("taeller"), Box::new(|| {})).unwrap();
+    let i = e.create_instance(&Input { name: "Ny".into(), mc: "26.4.1".into(), loader: Loader::Fabric, memory_mb: 2048, ..Default::default() }).unwrap();
+    for (p, on, off) in [("founder", "stenhugger-counter", "evergreenhud"), ("lunar", "evergreenhud", "stenhugger-counter"), ("founder", "stenhugger-counter", "oneconfig")] {
+        let (plan, basis) = e.plan(&i.id, p).unwrap();
+        assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
+        let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
+        e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
+        let mods = e.mods(&i.id);
+        let has = |id: &str| mods.iter().any(|m| m.enabled && m.id == id);
+        assert!(has(on) && !has(off), "{p}: {:?}", mods.iter().map(|m| (&m.id, m.enabled)).collect::<Vec<_>>());
+    }
+    assert!(e.plan(&i.id, "founder").unwrap().0.in_place.iter().any(|n| n == "FPS og CPS på skærmen"));
 }
 
 /// Microsoft skal give en kode til vores app. Selve login kræver et menneske.
