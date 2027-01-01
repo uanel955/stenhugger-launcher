@@ -71,6 +71,31 @@ pub fn list_mods(game_dir: &Path) -> Vec<Mod> {
     mods
 }
 
+/// Filnavnet uden ".disabled", så en mod er den samme, om den er slået til eller fra.
+pub fn base(file: &str) -> &str { if file.to_lowercase().ends_with(".disabled") { &file[..file.len() - 9] } else { file } }
+
+/// Id'erne på det, en Fabric-mod ikke kan køre uden.
+fn depends(file: &Path) -> Vec<String> {
+    let read = || { let mut t = vec![]; zip::ZipArchive::new(fs::File::open(file).ok()?).ok()?.by_name("fabric.mod.json").ok()?.read_to_end(&mut t).ok()?; serde_json::from_str::<Value>(&String::from_utf8_lossy(&t).replace(|c: char| c < ' ', " ")).ok() };
+    read().and_then(|j| j["depends"].as_object().map(|d| d.keys().cloned().collect())).unwrap_or_default()
+}
+
+/// De mods, der bliver, når et preset slås fra: dem, der er kommet til siden, og det, de ikke kan køre uden.
+/// `before` er filerne fra før presettet, og `preset` er dem, det selv lagde ind.
+pub fn own_mods(game_dir: &Path, before: &[String], preset: &[String]) -> Vec<Mod> {
+    let named = |l: &[String], m: &Mod| l.iter().any(|f| base(f) == base(&m.file));
+    let (mut own, mut rest): (Vec<Mod>, Vec<Mod>) = list_mods(game_dir).into_iter().filter(|m| !named(before, m)).partition(|m| !named(preset, m));
+    loop {
+        let needs: Vec<String> = own.iter().flat_map(|m| depends(&game_dir.join("mods").join(&m.file))).collect();
+        // Fabric API består af mange små dele, og en mod kan nævne en af dem i stedet for det hele.
+        let used = |m: &Mod| needs.iter().any(|n| *n == m.id || (m.id == "fabric-api" && (n == "fabric" || (n.starts_with("fabric-") && n != "fabric-language-kotlin"))));
+        let (more, less): (Vec<Mod>, Vec<Mod>) = rest.into_iter().partition(used);
+        if more.is_empty() { return own; }
+        own.extend(more);
+        rest = less;
+    }
+}
+
 pub fn set_mod_enabled(game_dir: &Path, file: &str, enabled: bool) -> Res<()> {
     let m = list_mods(game_dir).into_iter().find(|m| m.file == file).ok_or("Modden findes ikke længere")?;
     if m.enabled == enabled { return Ok(()); }

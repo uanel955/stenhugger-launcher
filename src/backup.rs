@@ -20,7 +20,8 @@ const WORK: &str = ".gendannelse";
 #[derive(Clone, Copy)]
 pub enum Scope<'a> {
     /// Det, et preset ændrer. Af pakkerne kun dem, presettet selv har tilføjet eller fjernet.
-    Preset(&'a [String]),
+    /// `keep` er filer, der skal blive, som de er.
+    Preset { packs: &'a [String], keep: &'a [String] },
     Setup,
     /// Også de verdener, der er med i kopien. Nyere verdener bliver liggende.
     Worlds,
@@ -29,7 +30,7 @@ pub enum Scope<'a> {
 impl Scope<'_> {
     fn covers(&self, rel: &str, worlds: &HashSet<&str>) -> bool {
         if let Some(w) = world(rel) { return matches!(self, Scope::Worlds) && worlds.contains(w); }
-        match self { Scope::Preset(packs) if rel.starts_with("resourcepacks/") || rel.starts_with("shaderpacks/") => packs.iter().any(|p| p == rel), _ => true }
+        match self { Scope::Preset { keep, .. } if keep.iter().any(|k| k == rel) => false, Scope::Preset { packs, .. } if rel.starts_with("resourcepacks/") || rel.starts_with("shaderpacks/") => packs.iter().any(|p| p == rel), _ => true }
     }
 }
 

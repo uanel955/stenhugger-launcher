@@ -1,16 +1,16 @@
-use crate::content::{edit_options, list_mods, read_options, set_mod_enabled};
+use crate::content::{base, edit_options, list_mods, read_options, set_mod_enabled};
 use crate::files::*;
 use crate::modrinth;
 use crate::system::Hardware;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub struct ModInfo { pub slug: &'static str, pub name: &'static str, pub why: &'static str, pub shader: bool, pub excludes: Option<&'static str> }
+pub struct ModInfo { pub slug: &'static str, pub name: &'static str, pub why: &'static str, pub shader: bool, pub excludes: Option<&'static str>, /** Nogle servere forbyder den. */ pub warn: bool }
 
-const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo { ModInfo { slug, name, why, shader: false, excludes: None } }
+const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo { ModInfo { slug, name, why, shader: false, excludes: None, warn: false } }
 
 /// Vores egen lille mod med FPS og CPS. Den ligger i launcheren og hentes ikke. Kilden er i mappen `mod`.
 pub const COUNTER: &str = "stenhugger-counter";
@@ -37,8 +37,8 @@ static MODS: [ModInfo; 21] = [
     m("modmenu", "Mod Menu", "En knap i spillets menu, hvor du kan se dine mods og ændre deres indstillinger."),
     m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet. Indstillingerne ligger i Mod Menu."),
     m("evergreenhud", "EvergreenHUD og OneConfig", "Viser FPS og CPS og åbner en stor menu på højre Shift."),
-    m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
-    m("freecam", "Freecam", "Flyv rundt med kameraet, mens du selv bliver stående. F4 slår det til og fra. Nogle servere forbyder det."),
+    ModInfo { warn: true, ..m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først.") },
+    ModInfo { warn: true, ..m("freecam", "Freecam", "Flyv rundt med kameraet, mens du selv bliver stående. F4 slår det til og fra. Nogle servere forbyder det.") },
     m("litematica", "Litematica", "Viser en tegning af det, du vil bygge, inde i verdenen. M åbner menuen."),
     m("wwaypoints", "Waypoints", "Gem steder i verdenen, og find tilbage til dem."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
@@ -58,6 +58,9 @@ pub static PROFILES: [Profile; 4] = [
     Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &["better-block-entities"], experimental: &["c2me-fabric"], optional: &[] },
     Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["badoptimizations", "iris", "complementary-reimagined"], experimental: &["distanthorizons"], optional: &[] },
 ];
+impl Profile {
+    fn slugs(&self) -> impl Iterator<Item = &'static str> { CORE.iter().chain(self.extra).chain(self.optional).chain(self.experimental).copied() }
+}
 pub fn profile(id: &str) -> Option<&'static Profile> { PROFILES.iter().find(|p| p.id == id) }
 
 fn wanted_options(profile: &str, hw: &Hardware) -> Vec<(&'static str, String)> {
@@ -115,27 +118,29 @@ pub fn installed_projects(game_dir: &Path) -> Res<HashMap<String, Have>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Loader, Mod, Memory, Java, Options }
+pub enum Kind { Loader, Mod, Memory, Java, Options, /** Fjerner det gamle presets mods. */ Tidy }
 
 #[derive(Clone, Debug)]
 pub struct Change {
     pub id: String, pub kind: Kind, pub experimental: bool, pub optional: bool, pub title: String, pub excludes: Option<&'static str>,
     pub from: String, pub to: String, pub why: String, pub details: Vec<String>,
-    version: Value, memory: u64, options: Vec<(String, String)>,
+    version: Value, memory: u64, options: Vec<(String, String)>, files: Vec<PathBuf>,
 }
 
 impl Change {
+    /// Om modden kan være forbudt på en server.
+    pub fn warn(&self) -> bool { self.kind == Kind::Mod && info(&self.id).is_some_and(|m| m.warn) }
     /// Om ændringen er valgt, når presettet åbnes.
     pub fn chosen(&self) -> bool { !self.experimental && !self.optional }
     fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
-        Change { id: id.into(), kind, experimental: false, optional: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![] }
+        Change { id: id.into(), kind, experimental: false, optional: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![], files: vec![] }
     }
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct Plan { pub profile: String, pub changes: Vec<Change>, pub in_place: Vec<String>, pub unavailable: Vec<String>, pub note: String }
 
-pub struct Target<'a> { pub mc: &'a str, pub fabric: bool, pub memory_mb: u64, pub java: &'a str }
+pub struct Target<'a> { pub mc: &'a str, pub fabric: bool, pub memory_mb: u64, pub java: &'a str, /** Det preset, der er slået til nu. */ pub old: Option<&'a str>, /** SHA-1 på de mods, der var der før det første preset. */ pub before: &'a [String], /** De filer, presettet selv lagde i mods, hvis det vides. */ pub mine: Option<&'a [String]> }
 
 /// Fortæller, hvad en mod trækker med sig, så intet bliver hentet uden varsel.
 fn dependency_note(v: &Value) -> Res<String> {
@@ -149,6 +154,50 @@ fn dependency_note(v: &Value) -> Res<String> {
         });
     }
     Ok(notes.join(" "))
+}
+
+/// Bruges af næsten alle mods, men ikke alle skriver det på Modrinth. Den bliver altid liggende.
+const FABRIC_API: &str = "P7dR8mSH";
+
+/// Udvider `gone` med de hjælpemods, som kun de mods brugte. `keep` røres aldrig.
+pub fn with_helpers(installed: &HashMap<String, Have>, mut gone: HashSet<String>, keep: &HashSet<String>) -> HashSet<String> {
+    let needs = |h: &Have| h.version["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == "required").filter_map(|d| d["project_id"].as_str().map(String::from)).collect::<Vec<_>>();
+    loop {
+        let used: HashSet<String> = installed.iter().filter(|(p, _)| !gone.contains(*p)).flat_map(|(_, h)| needs(h)).collect();
+        let more: Vec<String> = gone.iter().filter_map(|p| installed.get(p)).flat_map(needs).filter(|p| p != FABRIC_API && installed.contains_key(p) && !gone.contains(p) && !keep.contains(p) && !used.contains(p)).collect();
+        if more.is_empty() { return gone; }
+        gone.extend(more);
+    }
+}
+
+/// Det, der kun hører til det gamle preset. Mods fra før det første preset og dem, det nye også bruger, bliver.
+fn tidy(t: &Target, old: &Profile, new: &Profile, game_dir: &Path, installed: &HashMap<String, Have>, mods: &[crate::content::Mod], wanted: HashSet<String>) -> Res<Option<Change>> {
+    let only: Vec<&ModInfo> = old.slugs().filter(|s| !new.slugs().any(|n| n == *s)).filter_map(info).collect();
+    let mut keep: HashSet<String> = modrinth::by_hash(t.before)?.as_object().into_iter().flatten().filter_map(|(_, v)| v["project_id"].as_str().map(String::from)).collect();
+    keep.extend(wanted);
+    if let Some(mine) = t.mine { keep.extend(installed.iter().filter(|(_, h)| h.dir == "mods" && !mine.iter().any(|m| base(m) == base(&h.file))).map(|(p, _)| p.clone())); }
+    let projects: Mutex<HashMap<&str, String>> = Mutex::default();
+    let online: Vec<_> = only.iter().filter(|m| m.slug != COUNTER).collect();
+    pool(&online, 8, &|| {}, |m| {
+        if let Some(p) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })?.and_then(|v| v["project_id"].as_str().map(String::from)) { projects.lock().unwrap().insert(m.slug, p); }
+        Ok(())
+    })?;
+    let projects = projects.into_inner().unwrap();
+    let (mut gone, mut names, mut files) = (HashSet::new(), vec![], vec![]);
+    for m in only {
+        if m.slug == COUNTER {
+            let own: Vec<_> = mods.iter().filter(|x| x.id == COUNTER).map(|x| game_dir.join("mods").join(&x.file)).collect();
+            if !own.is_empty() { names.push(m.name); files.extend(own); }
+        } else if let Some(p) = projects.get(m.slug).filter(|p| installed.contains_key(*p) && !keep.contains(*p)) { names.push(m.name); gone.insert(p.clone()); }
+    }
+    if names.is_empty() { return Ok(None); }
+    // En mod, Modrinth ikke kender, kan bruge hjælpemods, uden at vi ved det. Så bliver de liggende.
+    let known: HashSet<&str> = installed.values().map(|h| h.file.as_str()).collect();
+    if mods.iter().all(|m| m.id == COUNTER || known.contains(m.file.as_str())) { gone = with_helpers(installed, gone, &keep); }
+    files.extend(gone.iter().filter_map(|p| installed.get(p)).map(|h| game_dir.join(h.dir).join(&h.file)));
+    let n = files.len();
+    let why = format!("Fjerner {}. Mods, du selv har installeret, bliver.", names.join(", "));
+    Ok(Some(Change { files, ..Change::new("tidy", Kind::Tidy, &format!("Ryd op efter {}", old.name), "", &if n == 1 { "1 fil".into() } else { format!("{n} filer") }, &why) }))
 }
 
 /// Beregner forslag uden at ændre noget.
@@ -170,6 +219,10 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
         Ok(())
     })?;
     let mut found = found.into_inner().unwrap();
+    if let Some(old) = t.old.and_then(profile).filter(|o| o.id != p.id) {
+        let wanted = found.values().filter_map(|(v, _)| v["project_id"].as_str().map(String::from)).collect();
+        out.changes.extend(tidy(t, old, p, game_dir, &installed, &mods, wanted)?);
+    }
     for (m, experimental) in wanted {
         if m.slug == COUNTER {
             if counter(t.mc).is_none() { out.unavailable.push(m.name.into()); continue; }
@@ -304,7 +357,10 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
     let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod && c.id != COUNTER).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), dir: if info(&c.id).is_some_and(|m| m.shader) { "shaderpacks" } else { "mods" }, pinned: false }).collect();
     if mods.iter().any(|m| m.dir == "mods") && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
 
-    install_picks(game_dir, &resolve_mods(mods, mc, "fabric")?, progress)?;
+    let mods = resolve_mods(mods, mc, "fabric")?;
+    // Før resten hentes, så en hjælpemod, det nye også bruger, kommer med igen.
+    for f in picked.iter().flat_map(|c| &c.files).filter(|f| f.exists()) { fs::remove_file(f).map_err(io)?; }
+    install_picks(game_dir, &mods, progress)?;
     // Tællerne og fullbright skal kunne ses fra første start. Egne indstillinger bliver ikke overskrevet.
     let has = |id: &str| ids.iter().any(|i| i == id);
     first_look(game_dir, has("evergreenhud"), has("gamma-utils"))?;
@@ -326,7 +382,7 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
             Kind::Memory => done.memory_mb = Some(c.memory),
             Kind::Java => done.auto_java = true,
             Kind::Options => { let f = game_dir.join("options.txt"); let text = fs::read_to_string(&f).map_err(io)?; write_file(&f, edit_options(&text, &c.options).as_bytes())?; }
-            Kind::Mod => {}
+            Kind::Mod | Kind::Tidy => {}
         }
     }
     Ok(done)

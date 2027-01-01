@@ -62,9 +62,9 @@ pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, loader: Loader, game_dir: &Pat
     let have = installed_projects(game_dir)?;
     let mut notes = vec![];
     match v["version_type"].as_str() { Some(k) if k != "release" => notes.push(format!("Kun udgivet som {k} til {mc}, så den kan have fejl.")), _ => {} }
-    if hit.downloads < 1000 { notes.push(format!("Kun hentet {} gange. Tilføj den kun, hvis du stoler på {}.", hit.downloads, if hit.author.is_empty() { "udgiveren" } else { &hit.author })); }
+    if hit.downloads < 1000 { notes.push(format!("Kun hentet {} gange. Installér den kun, hvis du stoler på {}.", hit.downloads, if hit.author.is_empty() { "udgiveren" } else { &hit.author })); }
     let needed = if loader == Loader::Forge { "Oculus" } else { "Iris" };
-    if shelf == Shelf::Shaders && !list_mods(game_dir).iter().any(|m| m.enabled && ["iris", "oculus"].contains(&m.id.as_str())) { notes.push(format!("Shaders virker først, når modden {needed} også er tilføjet.")); }
+    if shelf == Shelf::Shaders && !list_mods(game_dir).iter().any(|m| m.enabled && ["iris", "oculus"].contains(&m.id.as_str())) { notes.push(format!("Shaders virker først, når modden {needed} også er installeret.")); }
 
     let picks = resolve_mods(vec![Pick { version: v, by: hit.title.clone(), dir: shelf.dir(), pinned: false }], mc, loader.for_mods())?;
     let mut items = vec![];
@@ -79,7 +79,7 @@ pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, loader: Loader, game_dir: &Pat
         };
         items.push(Item { project: project.into(), title: if project == hit.project { hit.title.clone() } else { modrinth::title(project)? }, what });
     }
-    if items.is_empty() { return Err(format!("{} er allerede tilføjet", hit.title)); }
+    if items.is_empty() { return Err(format!("{} er allerede installeret", hit.title)); }
     for (a, b) in clashes(&picks, &have) { notes.push(format!("{} passer ifølge udgiveren ikke sammen med {}.", title_of(&a, hit, game_dir, &have)?, title_of(&b, hit, game_dir, &have)?)); }
     let fabric = loader == Loader::None && picks.iter().any(|p| p.dir == "mods");
     Ok(Adding { title: hit.title.clone(), items, notes, fabric, picks })

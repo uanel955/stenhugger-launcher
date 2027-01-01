@@ -737,3 +737,43 @@ fn stop_beder_vinduet_om_at_lukke() {
         DestroyWindow(w);
     }
 }
+
+#[test]
+fn hjaelpemods_ryger_kun_naar_ingen_bruger_dem() {
+    use std::collections::{HashMap, HashSet};
+    use stenhugger::optimize::{with_helpers, Have};
+    let have = |needs: &[&str]| Have { dir: "mods", file: String::new(), enabled: true, version: serde_json::json!({ "dependencies": needs.iter().map(|n| serde_json::json!({ "dependency_type": "required", "project_id": n })).collect::<Vec<_>>() }) };
+    let installed: HashMap<String, Have> = [("lite", have(&["mali", "delt", "P7dR8mSH"])), ("mali", have(&["dyb"])), ("dyb", have(&[])), ("delt", have(&[])), ("min", have(&["delt"])), ("P7dR8mSH", have(&[])), ("ny", have(&[]))].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+    assert_eq!(with_helpers(&installed, set(&["lite"]), &set(&[])), set(&["lite", "mali", "dyb"]));
+    // Det, man havde i forvejen, bliver liggende.
+    assert_eq!(with_helpers(&installed, set(&["lite"]), &set(&["mali"])), set(&["lite"]));
+}
+
+#[test]
+fn egne_mods_bliver_naar_presettet_slaas_fra() {
+    let t = Tmp::new();
+    let jar = |dir: &Path, file: &str, id: &str, needs: &[&str]| { let d: serde_json::Map<String, Value> = needs.iter().map(|n| (n.to_string(), json!("*"))).collect(); fs::create_dir_all(dir.join("mods")).unwrap(); make_zip(&dir.join("mods").join(file), "fabric.mod.json", json!({ "id": id, "name": id, "version": "1", "depends": d }).to_string().as_bytes()) };
+    let (id, dir, snap) = {
+        let e = start(&t);
+        let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::None, ..Default::default() }).unwrap();
+        let dir = e.game_dir(&i.id);
+        jar(&dir, "min-1.jar", "min", &[]);
+        e.create_backup(&i.id).unwrap();
+        (i.id.clone(), dir, e.backups(&i.id).unwrap()[0].id.clone())
+    };
+    // Presettet lagde Sodium og Fabric API ind. Siden er en mod opdateret, og en ny er kommet til.
+    fs::remove_file(dir.join("mods/min-1.jar")).unwrap();
+    jar(&dir, "min-2.jar", "min", &[]); jar(&dir, "sodium.jar.disabled", "sodium", &[]); jar(&dir, "api.jar", "fabric-api", &[]); jar(&dir, "egen.jar", "egen", &["fabric-rendering-v1"]);
+    let mut l = read_json(&t.0.join("instances.json")).unwrap();
+    l[0]["loader"] = "fabric".into(); l[0]["profile"] = "fps".into();
+    l[0]["undo"] = json!({ "snapshot": snap, "profile": "Maksimal FPS", "mods": ["sodium.jar", "api.jar"] });
+    write_json(&t.0.join("instances.json"), &l).unwrap();
+    let e = start(&t);
+    assert!(e.undo_plan(&id).unwrap());
+    let mut files: Vec<String> = e.mods(&id).into_iter().map(|m| m.file).collect();
+    files.sort();
+    assert_eq!(files, ["api.jar", "egen.jar", "min-2.jar"]);
+    let i = e.instance(&id).unwrap();
+    assert!(i.fabric() && i.profile.is_none() && i.undo.is_none());
+}

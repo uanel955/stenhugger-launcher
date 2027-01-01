@@ -1,7 +1,7 @@
 //! Alt, launcheren kan gøre. Brugerfladen kalder ind her fra baggrundstråde og læser tilstanden under tegning.
 use crate::auth::{self, Account};
 use crate::backup::{self, Backups, Make, Scope, Settings, Summary};
-use crate::content::{list_mods, set_mod_enabled, Mod};
+use crate::content::{base, list_mods, own_mods, set_mod_enabled, Mod};
 use crate::files::*;
 use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
@@ -30,6 +30,8 @@ pub struct Undo {
     pub profile: String,
     /// De ressourcepakker og shaders, presettet selv tilføjede eller fjernede.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub packs: Vec<String>,
+    /// De filer i mods, presettet selv lagde ind. Mangler på presets fra før version 1.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub mods: Option<Vec<String>>,
 }
 
 fn auto() -> String { "auto".into() }
@@ -548,15 +550,24 @@ impl Engine {
             let snapshot = self.backup(&inst, reason, true)?;
             let step = self.step(id, Phase::Working, false);
             let dir = self.game_dir(id);
-            match f(&inst, &dir, &|d, t| step("Henter fra Modrinth", d, t)) {
-                Ok(()) => Ok(snapshot),
+            let before = list_mods(&dir);
+            match f(&inst, &dir, &|d, t| step("Henter", d, t)) {
+                Ok(()) => { self.follow_mods(id, &before, &list_mods(&dir))?; Ok(snapshot) }
                 Err(e) => Err(self.roll_back(&inst, &snapshot, reason, e)),
             }
         })
     }
 
+    /// En nyere udgave af en af presettets mods er stadig presettets.
+    fn follow_mods(&self, id: &str, before: &[Mod], after: &[Mod]) -> Res<()> {
+        let Some(mine) = self.instance(id)?.undo.and_then(|u| u.mods) else { return Ok(()) };
+        let new: Vec<String> = after.iter().filter(|a| !a.id.is_empty() && !before.iter().any(|b| b.file == a.file) && before.iter().any(|b| b.id == a.id && mine.iter().any(|m| base(m) == base(&b.file)))).map(|a| a.file.clone()).collect();
+        if new.is_empty() { return Ok(()); }
+        self.edit(id, |i| if let Some(m) = i.undo.as_mut().and_then(|u| u.mods.as_mut()) { m.extend(new); })
+    }
+
     pub fn add_found(&self, id: &str, plan: &catalog::Adding, basis: &Settings) -> Res<String> {
-        self.undoable(id, basis, &format!("Før {} blev tilføjet", plan.title), |_, dir, progress| {
+        self.undoable(id, basis, &format!("Før {} blev installeret", plan.title), |_, dir, progress| {
             catalog::add(plan, dir, progress)?;
             if plan.fabric { self.edit(id, |i| { i.loader = "fabric".into(); i.loader_version = None; })?; }
             Ok(())
@@ -596,7 +607,10 @@ impl Engine {
         if inst.kind() == Loader::Forge { return Err("Presets er lavet til Fabric.".into()); }
         self.can_switch(&inst)?;
         let need = self.installer.required_java(&inst.mc)?;
-        let t = Target { mc: &inst.mc, fabric: inst.fabric(), memory_mb: inst.memory_mb, java: &inst.java };
+        // Uden kopien fra før kan man ikke se, hvad der var ens eget, og så bliver alt liggende.
+        let first = match &inst.undo { Some(u) => self.backups.all(id)?.into_iter().find(|s| s.id == u.snapshot), None => None };
+        let before: Vec<String> = first.iter().flat_map(|s| &s.files).filter(|(rel, _)| rel.starts_with("mods/") || rel.starts_with("shaderpacks/")).map(|(_, f)| f.sha1.clone()).collect();
+        let t = Target { mc: &inst.mc, fabric: inst.fabric(), memory_mb: inst.memory_mb, java: &inst.java, old: inst.profile.as_deref().filter(|_| first.is_some()), before: &before, mine: inst.undo.as_ref().and_then(|u| u.mods.as_deref()) };
         Ok((optimize::plan(&t, &self.game_dir(id), profile, &self.hardware(), need)?, inst.settings()))
     }
 
@@ -609,6 +623,8 @@ impl Engine {
             let dir = self.game_dir(id);
             let packs = || backup::walk(&dir, &["resourcepacks", "shaderpacks"]).into_iter().map(|f| f.rel).collect::<HashSet<_>>();
             let before = packs();
+            let had: HashSet<String> = list_mods(&dir).into_iter().map(|m| m.file).collect();
+            step("Henter mods", 0, 0);
             let result = optimize::apply(inst.fabric(), &inst.mc, &dir, plan, ids, &|d, t| step("Henter mods", d, t)).and_then(|a: Applied| self.edit(id, |i| {
                 if a.fabric { i.loader = "fabric".into(); i.loader_version = None; }
                 if let Some(m) = a.memory_mb { i.memory_mb = m.min(self.max_mb); }
@@ -620,20 +636,37 @@ impl Engine {
                 own.extend(before.symmetric_difference(&packs()).cloned());
                 let mut packs: Vec<String> = own.into_iter().collect();
                 packs.sort();
-                i.undo = Some(Undo { snapshot: first, profile: name.into(), packs });
+                let new = list_mods(&dir).into_iter().map(|m| m.file).filter(|f| !had.contains(f));
+                let mods = match inst.undo.as_ref().filter(|u| u.snapshot == first) { Some(u) => u.mods.clone().map(|m| m.into_iter().chain(new).collect()), None => Some(new.collect()) };
+                i.undo = Some(Undo { snapshot: first, profile: name.into(), packs, mods });
             }));
             result.map_err(|e| self.roll_back(&inst, &snapshot, &format!("Før presettet {name}"), e))
         })
     }
 
-    /// Slår presettet fra: instansen bliver, som den var før, og det nuværende gemmes som en kopi.
+    /// Slår presettet fra: instansen bliver, som den var før, men med de mods, man selv har tilføjet siden, og det nuværende gemmes som en kopi.
     /// Er kopien fra dengang væk, bliver mods liggende, og kun navnet på presettet fjernes. Så er svaret falsk.
     pub fn undo_plan(&self, id: &str) -> Res<bool> {
-        self.exclusive(id, "Slår presettet fra", |inst| {
+        self.exclusive(id, "Fjerner presettet", |inst| {
             let undo = inst.undo.as_ref().filter(|u| self.backups.has(id, &u.snapshot));
             if let Some(u) = undo {
-                self.backup(&inst, &format!("Før {} blev slået fra", u.profile), true)?;
-                self.restore(&inst, &u.snapshot, Scope::Preset(&u.packs))?;
+                self.backup(&inst, &format!("Før {} blev fjernet", u.profile), true)?;
+                let dir = self.game_dir(id);
+                let own = match &u.mods {
+                    Some(m) => {
+                        let first = self.backups.all(id)?.into_iter().find(|s| s.id == u.snapshot).ok_or("Sikkerhedskopien findes ikke længere")?;
+                        let before: Vec<String> = first.files.keys().filter_map(|r| r.strip_prefix("mods/")).map(String::from).collect();
+                        own_mods(&dir, &before, m)
+                    }
+                    None => vec![],
+                };
+                let keep: Vec<String> = own.iter().map(|m| format!("mods/{}", m.file)).collect();
+                self.restore(&inst, &u.snapshot, Scope::Preset { packs: &u.packs, keep: &keep })?;
+                if !own.is_empty() {
+                    // Har man selv opdateret en mod siden, må den gamle udgave ikke ligge ved siden af.
+                    for m in list_mods(&dir).iter().filter(|m| !m.id.is_empty() && own.iter().any(|o| o.id == m.id) && !own.iter().any(|o| o.file == m.file)) { fs::remove_file(dir.join("mods").join(&m.file)).map_err(io)?; }
+                    self.edit(id, |i| { i.loader = inst.loader.clone(); i.loader_version = inst.loader_version.clone(); })?;
+                }
             }
             self.edit(id, |i| { i.profile = None; i.undo = None; })?;
             Ok(undo.is_some())
@@ -698,7 +731,7 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        match code { Some(0) => Ok(()), Some(c) => Err(format!("Minecraft lukkede med fejlkode {c}. Se loggen.")), None => Ok(()) }
+        match code { Some(0) => Ok(()), Some(c) => Err(format!("Minecraft lukkede med fejlkode {c}.")), None => Ok(()) }
     }
 
     fn show_running(&self, id: &str, used_mb: Option<u64>) {

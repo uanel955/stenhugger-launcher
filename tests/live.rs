@@ -153,7 +153,14 @@ fn presets_til_og_fra() {
     let back = e.instance(&i.id).unwrap();
     assert_eq!((back.fabric(), back.memory_mb, e.mods(&i.id).len()), (false, 2048, 0));
 
-    // Flere presets oven på hinanden: slås det sidste fra, er alt som før det første.
+    // Ens egen mod fra før presettet skal blive, selvom Founder's choice også bruger den.
+    let (hits, _) = e.find(&i.id, "modmenu", stenhugger::catalog::Shelf::Mods, false, 0).unwrap();
+    let menu = hits.iter().find(|h| h.title == "Mod Menu").unwrap();
+    let (add, basis) = e.prepare_add(&i.id, menu, stenhugger::catalog::Shelf::Mods).unwrap();
+    e.add_found(&i.id, &add, &basis).unwrap();
+    let start = e.mods(&i.id).len();
+
+    // Et skift rydder op efter det gamle. Slås det sidste fra, er alt som før det første.
     for p in ["founder", "lunar", "fps"] {
         let (plan, basis) = e.plan(&i.id, p).unwrap();
         assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
@@ -162,14 +169,23 @@ fn presets_til_og_fra() {
         println!("{p}: {picks:?}");
         e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
         assert_eq!(e.instance(&i.id).unwrap().profile.as_deref(), Some(p));
+        let ids: Vec<String> = e.mods(&i.id).into_iter().map(|m| m.id).collect();
+        println!("   {ids:?}");
+        let has = |id: &str| ids.iter().any(|x| x == id);
+        assert_eq!(plan.changes.iter().any(|c| c.id == "tidy"), p != "founder");
+        assert!(has("modmenu") && has("sodium") && has("fabric-api"));
+        // malilib er kun en hjælper for Litematica og skal med ud.
+        for id in ["freecam", "litematica", "malilib", "stenhugger-counter"] { assert_eq!(has(id), p == "founder", "{p}: {id}"); }
+        for id in ["evergreenhud", "oneconfig"] { assert_eq!(has(id), p == "lunar", "{p}: {id}"); }
+        assert_eq!(has("iris"), p != "fps");
+        assert_eq!(has("betterblockentities"), p == "fps");
     }
-    assert!(e.mods(&i.id).len() >= 9);
     let game = e.game_dir(&i.id);
     assert_eq!(std::fs::read_dir(game.join("config").join("huds")).unwrap().count(), 2);
     assert!(game.join("config").join("gammautils.json").exists());
     e.undo_plan(&i.id).unwrap();
     let back = e.instance(&i.id).unwrap();
-    assert_eq!((back.fabric(), back.memory_mb, back.profile, back.undo.is_none(), e.mods(&i.id).len()), (false, 2048, None, true, 0));
+    assert_eq!((back.fabric(), back.memory_mb, back.profile, back.undo.is_none(), e.mods(&i.id).len()), (true, 2048, None, true, start));
     let known = e.fabric_versions().unwrap();
     assert!(known.contains("1.21.11") && !known.contains("1.8.9"));
 }

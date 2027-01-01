@@ -36,9 +36,10 @@ impl App {
         let loader = self.loader();
         match self.eng.create_instance(&Input { name: self.welcome.name.clone(), mc: self.welcome.mc.clone(), memory_mb, loader, ..Default::default() }) {
             Ok(i) => {
-                self.tab = Tab::Overview;
+                // Næste skridt er mods, så dér åbner den.
+                self.tab = match loader { Loader::Fabric => Tab::Perf, Loader::Forge => Tab::Mods, Loader::None => Tab::Overview };
                 self.select(&i.id);
-                self.notice = match loader { Loader::None => format!("{} er klar.", i.name), Loader::Fabric => format!("{} er klar. Du finder mods under Mods og Presets.", i.name), Loader::Forge => format!("{} er klar. Du finder mods under Mods.", i.name) };
+                self.notice = match loader { Loader::None => format!("{} er klar.", i.name), Loader::Fabric => format!("{} er klar. Vælg et preset her, eller find selv mods under Mods.", i.name), Loader::Forge => format!("{} er klar. Nu kan du finde mods til den.", i.name) };
             }
             Err(e) => self.welcome.error = e,
         }
@@ -170,7 +171,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 for (l, about) in [(Loader::Fabric, "Mods og presets."), (Loader::Forge, "Mods lavet til Forge."), (Loader::None, "Almindeligt Minecraft.")] {
                     let ok = self.offers(l);
-                    if card(ui, vec2((width - 20.0) / 3.0, 58.0), chosen == l, false, l.name(), if ok { about } else { "Ikke til denne version." }, ok).clicked() { self.welcome.loader = l; }
+                    if card(ui, vec2((width - 20.0) / 3.0, 58.0), chosen == l, false, false, l.name(), if ok { about } else { "Ikke til denne version." }, ok).clicked() { self.welcome.loader = l; }
                 }
             });
         });

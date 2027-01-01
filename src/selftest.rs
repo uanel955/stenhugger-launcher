@@ -96,7 +96,7 @@ impl Script {
                 let u = |name: &str, from: &str, to: &str, about: &str| Update { project: name.into(), name: name.into(), from: from.into(), to: to.into(), about: about.into(), old: String::new(), dir: "mods", version: json!({}) };
                 let check = Check { updates: vec![u("Lithium", "mc1.21.11-0.21.1-fabric", "mc1.21.11-0.21.4-fabric", "Nyere udgave."), u("Sodium", "mc1.21.10-0.7.3-fabric", "mc1.21.11-0.8.15-fabric", "Den nuværende er ikke lavet til 1.21.11.")], missing: vec!["Iris".into()], unknown: vec!["Min egen mod".into()] };
                 a.updates = Updates::Ready { check, basis: Default::default(), picked: ["Sodium".to_string()].into() };
-                a.undo = Some(("x".into(), "Zoomify er tilføjet.".into()));
+                a.undo = Some(("x".into(), "Zoomify er installeret.".into()));
             }), now()),
             ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(stenhugger::catalog::Shelf::Mods); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-find-info", None, Box::new(|a| click(a, [362.0, 237.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_none())),
@@ -105,6 +105,13 @@ impl Script {
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
             ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
+            ("3-skift", None, Box::new(|a| if let Planning::Ready { plan, picked, .. } = &mut a.planning {
+                let mut c = plan.changes[0].clone();
+                (c.id, c.kind, c.title, c.from, c.to) = ("tidy".into(), stenhugger::optimize::Kind::Tidy, "Ryd op efter Maksimal FPS".into(), String::new(), "1 fil".into());
+                c.why = "Fjerner Better Block Entities. Mods, du selv har installeret, bliver.".into();
+                picked.insert(c.id.clone());
+                plan.changes.insert(0, c);
+            }), now()),
             ("3-founder", Some([1120.0, 900.0]), Box::new(|a| a.selftest_plan("founder")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
             ("3-slaa-fra", None, Box::new(|a| { a.planning = Planning::None; a.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }), now()),
             ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.dialog = None; a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
@@ -123,9 +130,10 @@ impl Script {
                 a.show_tab(Tab::Log);
             }), now()),
             ("7-opdatering", None, Box::new(|a| { a.show_tab(Tab::Overview); a.upgrade.ready = Some(stenhugger::update::Release { version: "1.0.0".into(), size: 1, sha256: String::new() }); a.upgrade.error = "Den hentede fil er ikke den rigtige.".into(); }), now()),
-            ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { a.upgrade.error.clear(); let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1. Se loggen.".into())); }), now()),
+            ("7-fejl-lille", Some([820.0, 560.0]), Box::new(move |a| { a.upgrade.error.clear(); let i = id(a); a.eng.set_status(&i, Status::default()); a.show_tab(Tab::Overview); a.eng.set_error(&i, Some("Minecraft lukkede med fejlkode 1.".into())); }), now()),
+            ("7-fortryd", Some([1120.0, 740.0]), Box::new(|a| { let id = a.eng.state().instances[2].id.clone(); a.select(&id); a.undo_last(); }), Box::new(|a| matches!(a.dialog, Some(Dialog::Ask { what: Ask::Restore(_), .. })))),
             // En fejl i baggrunden skal kunne ses og ligge i fejl.log.
-            ("7-nedbrud", None, Box::new(move |a| { let i = id(a); a.eng.set_error(&i, None); a.selftest_crash(); }), Box::new(move |a| {
+            ("7-nedbrud", None, Box::new(move |a| { let i = id(a); a.dialog = None; a.eng.set_error(&i, None); a.selftest_crash(); }), Box::new(move |a| {
                 a.eng.state().status(&id(a)).error.is_some_and(|e| e.starts_with("Noget gik galt")) && std::fs::read_to_string(stenhugger::engine::home().join("fejl.log")).is_ok_and(|t| t.contains("med vilje"))
             })),
             ("8-navn", Some([1120.0, 740.0]), Box::new(|a| a.open_welcome()), now()),
@@ -136,9 +144,13 @@ impl Script {
             ("8-fabric", Some([1120.0, 740.0]), Box::new(|a| a.welcome.stage = Stage::Loader), Box::new(|a| a.fabric_versions.is_some() && a.forge_versions.is_some())),
             ("8-fabric-gammel", None, Box::new(|a| a.welcome.mc = "1.8.9".into()), Box::new(|a| a.fabric_versions.is_some())),
             ("8-oprettet", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.name = "Mosskoven".into(); a.welcome.mc = "1.21.11".into(); a.create(); }), Box::new(|a| !a.welcome.open && a.facts.is_some())),
+            ("8-ingen-mods", None, Box::new(|a| a.show_tab(Tab::Mods)), Box::new(|a| a.mods.is_some())),
             ("8-tom", None, Box::new(|a| { a.cancel_welcome(); a.selected = None; }), now()),
             ("9-start-menu", None, Box::new(|a| { a.open_welcome(); a.dialog = Some(Dialog::StartMenu { busy: false, error: String::new() }); }), now()),
+            ("9-login-start", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: None, busy: false, error: String::new() })), now()),
             ("9-login", None, Box::new(|a| a.dialog = Some(Dialog::Login { code: Some("ABCD1234".into()), busy: false, error: String::new() })), now()),
+            // Et tryk ved siden af må ikke lukke et login, der er i gang.
+            ("9-login-klik", None, Box::new(|a| click(a, [40.0, 500.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && matches!(a.dialog, Some(Dialog::Login { code: Some(_), .. })))),
         ];
         std::fs::create_dir_all(&dir).unwrap();
         Script { dir, steps, at: 0, since: None, asked: false, settled: 0 }
