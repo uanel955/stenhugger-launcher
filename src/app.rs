@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use stenhugger::backup::{Settings, Summary};
 use stenhugger::catalog::{Adding, Check, Hit, Shelf, PAGE, SHELVES};
-use stenhugger::content::Mod;
+use stenhugger::content::{Mod, Pack};
 use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning};
 use stenhugger::files::{write_file, Res, VERSION};
 use stenhugger::launch::Level;
@@ -59,7 +59,7 @@ const TYPING: Duration = Duration::from_millis(350);
 
 #[derive(Default)]
 pub struct Finder {
-    pub query: String, pub shelf: Shelf, pub client: bool, pub hits: Vec<Hit>, pub installed: HashSet<String>, pub busy: bool, pub preparing: Option<String>,
+    pub query: String, pub shelf: Shelf, pub client: bool, pub hits: Vec<Hit>, pub installed: HashSet<String>, /** De shaders eller pakker, der ligger i instansen. */ pub packs: Vec<Pack>, pub busy: bool, pub preparing: Option<String>,
     /// Antallet på Modrinth, og om det gælder en søgning eller hele hylden.
     total: Option<(u64, bool)>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
 }
@@ -788,6 +788,10 @@ impl App {
 
     fn load_installed(&mut self) {
         let Some(id) = self.selected.clone() else { return };
+        if let Some(shelf) = self.finder.as_ref().map(|f| f.shelf).filter(|s| *s != Shelf::Mods) {
+            let (id, me) = (id.clone(), id.clone());
+            self.job(move |e| e.packs(&id, shelf), move |a, l| if a.is(&me) { if let Some(f) = a.finder.as_mut().filter(|f| f.shelf == shelf) { f.packs = l; } });
+        }
         let me = id.clone();
         self.job(move |e| e.installed(&id), move |a, r| if a.is(&me) { if let (Some(f), Ok(l)) = (&mut a.finder, r) { f.installed = l; } });
     }
@@ -817,11 +821,30 @@ impl App {
     }
 
     fn find_page(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        let (mut again, mut more, mut add) = (false, false, None);
+        let (mut again, mut more, mut add, mut remove) = (false, false, None, None);
         self.undo_line(ui, idle);
         let blocked = self.no_fabric(i);
         let Some(f) = &mut self.finder else { return };
         if let Some(why) = blocked.filter(|_| f.shelf == Shelf::Mods) { hint(ui, &why); return; }
+        if !f.packs.is_empty() {
+            heading(ui, "Installeret", INK);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for p in &f.packs {
+                    row(ui, 40.0, |ui, rect| {
+                        line(ui, Rect::from_min_max(rect.min + vec2(6.0, 0.0), pos2(rect.right() - 200.0, rect.bottom())), &p.name, bold_font(SIZE), INK);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.push_id(&p.file, |ui| if button(ui, "Fjern", Look::Plain, idle).clicked() { remove = Some(p.clone()); });
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(crate::theme::size(p.size)).size(13.0).color(DIM));
+                        });
+                    });
+                }
+            });
+            ui.add_space(12.0);
+            heading(ui, if f.shelf == Shelf::Shaders { "Find shaders" } else { "Find ressourcepakker" }, INK);
+        }
+        let shelf = f.shelf;
         let what = if f.shelf == Shelf::Mods && f.client { "klient-mods".into() } else { f.shelf.name().to_lowercase() };
         let r = ui.horizontal(|ui| {
             let filter = if f.shelf == Shelf::Mods { 176.0 } else { 0.0 };
@@ -861,6 +884,7 @@ impl App {
         if f.more && !f.hits.is_empty() { ui.add_space(10.0); more = button(ui, if f.busy { "Henter..." } else { "Vis flere" }, Look::Plain, !f.busy).clicked(); }
         if again || more { self.search(more && !again); }
         if let Some(h) = add { self.ask_add(h); }
+        if let Some(p) = remove { self.act_then(move |e, id| e.remove_pack(id, shelf, &p.file).map(|snap| (snap, p.name)), |a, (snap, name)| a.undo = Some((snap, format!("{name} er fjernet.")))); }
     }
 
     /// Hvorfor en instans uden mod-loader ikke kan få mods. Fabric findes ikke til de gamle versioner.

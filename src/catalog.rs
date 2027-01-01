@@ -16,7 +16,7 @@ pub const SHELVES: [Shelf; 3] = [Shelf::Mods, Shelf::Shaders, Shelf::Packs];
 
 impl Shelf {
     pub fn name(self) -> &'static str { match self { Shelf::Mods => "Mods", Shelf::Shaders => "Shaders", Shelf::Packs => "Ressourcepakker" } }
-    fn dir(self) -> &'static str { match self { Shelf::Mods => "mods", Shelf::Shaders => "shaderpacks", Shelf::Packs => "resourcepacks" } }
+    pub fn dir(self) -> &'static str { match self { Shelf::Mods => "mods", Shelf::Shaders => "shaderpacks", Shelf::Packs => "resourcepacks" } }
     fn kind(self) -> &'static str { match self { Shelf::Mods => "mod", Shelf::Shaders => "shader", Shelf::Packs => "resourcepack" } }
 }
 fn loader_of(dir: &str, loader: Loader) -> &'static str { match dir { "shaderpacks" => "iris", "resourcepacks" => "minecraft", _ => loader.for_mods() } }

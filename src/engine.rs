@@ -1,7 +1,7 @@
 //! Alt, launcheren kan gøre. Brugerfladen kalder ind her fra baggrundstråde og læser tilstanden under tegning.
 use crate::auth::{self, Account};
 use crate::backup::{self, Backups, Make, Scope, Settings, Summary};
-use crate::content::{base, list_mods, own_mods, set_mod_enabled, Mod};
+use crate::content::{base, list_mods, list_packs, own_mods, Pack, set_mod_enabled, Mod};
 use crate::files::*;
 use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
@@ -501,6 +501,19 @@ impl Engine {
             // Kun navne fra listen, så en sti udefra aldrig kan ramme andre filer.
             if files.iter().any(|f| !have.iter().any(|m| m.file == *f)) { return Err("En af de valgte mods findes ikke længere.".into()); }
             trash::delete_all(files.iter().map(|f| dir.join("mods").join(f))).map_err(|e| format!("Modsene kunne ikke flyttes til papirkurven: {e}."))
+        })
+    }
+
+    pub fn packs(&self, id: &str, shelf: catalog::Shelf) -> Vec<Pack> { if shelf == catalog::Shelf::Mods { vec![] } else { list_packs(&self.game_dir(id), shelf.dir()) } }
+
+    /// Flytter en shader eller ressourcepakke til papirkurven. Shaderens egne indstillinger ligger i en tekstfil ved siden af og følger med.
+    pub fn remove_pack(&self, id: &str, shelf: catalog::Shelf, file: &str) -> Res<String> {
+        let name = self.packs(id, shelf).into_iter().find(|p| p.file == file).ok_or("Pakken findes ikke længere.")?.name;
+        self.undoable(id, &self.instance(id)?.settings(), &format!("Før {name} blev fjernet"), |_, dir, _| {
+            let sub = dir.join(shelf.dir());
+            let own = sub.join(format!("{file}.txt"));
+            let gone = [sub.join(file)].into_iter().chain((shelf == catalog::Shelf::Shaders && own.is_file()).then_some(own));
+            trash::delete_all(gone).map_err(|e| format!("{name} kunne ikke flyttes til papirkurven: {e}."))
         })
     }
 

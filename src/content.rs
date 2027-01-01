@@ -71,6 +71,25 @@ pub fn list_mods(game_dir: &Path) -> Vec<Mod> {
     mods
 }
 
+/// En shader eller ressourcepakke: en zip-fil eller en mappe.
+#[derive(Clone, Debug)]
+pub struct Pack { pub file: String, pub name: String, pub size: u64 }
+
+/// Pakkerne i `sub`, som er "shaderpacks" eller "resourcepacks".
+pub fn list_packs(game_dir: &Path, sub: &str) -> Vec<Pack> {
+    let mut packs: Vec<Pack> = fs::read_dir(game_dir.join(sub)).into_iter().flatten().flatten().filter_map(|e| {
+        let file = e.file_name().to_string_lossy().into_owned();
+        let meta = fs::metadata(e.path()).ok()?;
+        let zip = file.to_lowercase().ends_with(".zip");
+        if file.starts_with('.') || !(meta.is_dir() || zip) { return None; }
+        let size = if meta.is_dir() { crate::backup::walk(&game_dir.join(sub), &[&file]).iter().map(|f| f.size).sum() } else { meta.len() };
+        let name = if zip && meta.is_file() { file[..file.len() - 4].into() } else { file.clone() };
+        Some(Pack { file, name, size })
+    }).collect();
+    packs.sort_by_key(|p| p.name.to_lowercase());
+    packs
+}
+
 /// Filnavnet uden ".disabled", så en mod er den samme, om den er slået til eller fra.
 pub fn base(file: &str) -> &str { if file.to_lowercase().ends_with(".disabled") { &file[..file.len() - 9] } else { file } }
 

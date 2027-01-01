@@ -800,3 +800,27 @@ fn sidste_aendring_kan_findes() {
     // Er den fortrudt, er det næste skridt tilbage til det, der var før den.
     assert_eq!(e.before_last_change(&id).unwrap().unwrap().id, first.id);
 }
+
+#[test]
+fn fjern_shader_og_ressourcepakke_og_fortryd() {
+    use catalog::Shelf::{Mods, Packs, Shaders};
+    let t = Tmp::new();
+    let e = start(&t);
+    let id = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.1".into(), loader: Loader::Fabric, ..Default::default() }).unwrap().id;
+    let dir = e.game_dir(&id);
+    for f in ["shaderpacks/photon.zip", "shaderpacks/photon.zip.txt", "shaderpacks/bsl.zip", "resourcepacks/mappe/pack.mcmeta", "resourcepacks/mappe/assets/a.png", "mods/a.jar"] { put(&dir, f, "1234"); }
+    let names = |s| e.packs(&id, s).into_iter().map(|p| (p.name, p.size)).collect::<Vec<_>>();
+    assert_eq!(names(Shaders), [("bsl".to_string(), 4), ("photon".to_string(), 4)]);
+    assert_eq!(names(Packs), [("mappe".to_string(), 8)]);
+    // Kun det, der står på listen, kan fjernes.
+    for (s, bad) in [(Shaders, "../mods"), (Shaders, "photon.zip.txt"), (Packs, "photon.zip"), (Mods, "a.jar")] { assert!(e.remove_pack(&id, s, bad).is_err(), "{bad}"); }
+    let snap = e.remove_pack(&id, Shaders, "photon.zip").unwrap();
+    assert_eq!(names(Shaders).len(), 1);
+    assert!(!dir.join("shaderpacks/photon.zip.txt").exists());
+    e.restore_backup(&id, &snap, false).unwrap();
+    assert!(dir.join("shaderpacks/photon.zip").exists() && dir.join("shaderpacks/photon.zip.txt").exists());
+    let snap = e.remove_pack(&id, Packs, "mappe").unwrap();
+    assert!(names(Packs).is_empty() && dir.join("mods/a.jar").exists());
+    e.restore_backup(&id, &snap, false).unwrap();
+    assert_eq!(names(Packs), [("mappe".to_string(), 8)]);
+}

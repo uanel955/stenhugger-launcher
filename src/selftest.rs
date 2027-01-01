@@ -103,7 +103,15 @@ impl Script {
             ("2-find-klient", None, Box::new(|a| { a.finder.as_mut().unwrap().client = true; a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().client = false; a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
-            ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
+            ("2-shaders", None, Box::new(|a| {
+                a.dialog = None;
+                let dir = a.eng.game_dir(&a.selected.clone().unwrap()).join("shaderpacks");
+                std::fs::create_dir_all(&dir).unwrap();
+                for (n, kb) in [("photon_v1.4.zip", 900), ("ComplementaryReimagined_r5.6.1.zip", 560)] { std::fs::write(dir.join(n), vec![0; kb * 1024]).unwrap(); }
+                a.open_finder(stenhugger::catalog::Shelf::Shaders);
+            }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy && f.packs.len() == 2))),
+            ("2-shaders-lille", Some([820.0, 560.0]), Box::new(|_| {}), now()),
+            ("3-ydelse", Some([1024.0, 740.0]), Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
             ("3-skift", None, Box::new(|a| if let Planning::Ready { plan, picked, .. } = &mut a.planning {
                 let mut c = plan.changes[0].clone();
