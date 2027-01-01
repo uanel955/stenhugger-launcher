@@ -164,7 +164,7 @@ impl App {
         ui.allocate_new_ui(UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             title(ui, "Skal den kunne bruge mods?");
-            hint(ui, "Mods er lavet til enten Fabric eller Forge. Er du i tvivl, så tag Fabric.");
+            hint(ui, if self.offers(Loader::Fabric) { "Mods er lavet til enten Fabric eller Forge. Er du i tvivl, så tag Fabric." } else { "Vælg Forge, hvis du vil bruge mods i denne version." });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;

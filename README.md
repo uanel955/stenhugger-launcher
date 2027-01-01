@@ -8,6 +8,7 @@ Website: https://stenhugger.vercel.app/
 
 - Every instance has its own version, mods, worlds and memory limit.
 - Find, add and update mods, shaders and resource packs from Modrinth.
+- Fabric or Forge, chosen for each instance. Mods can be filtered to client-only ones.
 - Presets show what they change, and can be turned off again.
 - The launcher takes a backup before it changes mods or settings.
 - Clone an instance, or export it as `.mrpack`.
@@ -45,6 +46,7 @@ Everything is Rust, and the interface uses egui. Comments in the code are in Dan
 
 - `src/engine.rs`: everything the launcher can do. The other modules are its parts.
 - `src/app.rs`, `src/wizard.rs` and `src/theme.rs`: the interface.
+- `src/forge.rs`: installs Forge, with its own installer where there is one.
 - `src/update.rs`: signed updates of the launcher itself.
 - `src/selftest.rs`: walks through every page and saves pictures. Not part of the finished program.
 - `tests/unit.rs` needs no network. `tests/live.rs` talks to Mojang, Fabric, Modrinth and Microsoft.

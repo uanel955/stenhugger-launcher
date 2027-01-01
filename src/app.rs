@@ -742,7 +742,7 @@ impl App {
                 if button(ui, s.name(), look, true).clicked() && s != f.shelf { f.shelf = s; f.hits.clear(); f.total = None; again = true; }
             }
             if f.shelf == Shelf::Mods {
-                ui.add_space(16.0);
+                ui.add_space(8.0);
                 for (client, name, about) in [(false, "Alle", "Alle mods, der virker i spillet"), (true, "Kun klient", "Kører kun hos dig. Serveren skal ikke have dem")] {
                     if button(ui, name, if client == f.client { Look::Accent } else { Look::Plain }, true).on_hover_text(about).clicked() && client != f.client { f.client = client; f.hits.clear(); f.total = None; again = true; }
                 }
