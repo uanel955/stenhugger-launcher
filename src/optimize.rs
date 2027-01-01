@@ -23,7 +23,7 @@ static MODS: [ModInfo; 13] = [
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
     m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
-    m("evergreenhud", "FPS og CPS på skærmen", "Viser billeder og klik i sekundet i hjørnet. Kan flyttes og udvides i spillet."),
+    m("evergreenhud", "FPS og CPS på skærmen", "Viser billeder og klik i sekundet i hjørnet. Højre Shift åbner en menu med indstillinger for dine mods."),
     m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
 ];
@@ -34,7 +34,7 @@ pub const CORE: [&str; 5] = ["sodium", "lithium", "ferrite-core", "entityculling
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str] }
 
 pub static PROFILES: [Profile; 3] = [
-    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders.", extra: &["ok-zoomer", "evergreenhud", "gamma-utils", "iris"], experimental: &[] },
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders. Menu på højre Shift.", extra: &["ok-zoomer", "evergreenhud", "gamma-utils", "iris"], experimental: &[] },
     Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"] },
     Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"] },
 ];
