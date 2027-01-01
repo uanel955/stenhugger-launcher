@@ -63,8 +63,13 @@ impl Installer {
         let done = dir.join("forge.json");
         if done.exists() && !again { return read_json(&done); }
         // To instanser må ikke installere oven i hinanden. Den anden kan være blevet færdig imens.
-        let _one = self.forge_lock.lock().unwrap_or_else(|e| e.into_inner());
-        cancel.check()?;
+        let _one = loop {
+            match self.forge_lock.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(_) => cancel.sleep(Duration::from_millis(100))?,
+            }
+        };
         if done.exists() && !again { return read_json(&done); }
 
         let name = format!("{mc}-{forge}");

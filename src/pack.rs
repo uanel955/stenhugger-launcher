@@ -41,6 +41,14 @@ pub fn export(name: &str, mc: &str, loader: Option<(Loader, &str)>, game_dir: &P
         z.start_file("modrinth.index.json", o).map_err(zip_err)?;
         z.write_all(&serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?).map_err(io)?;
         for (i, (name, path)) in entries.iter().enumerate() {
+            if name == "overrides/options.txt" {
+                // Linjen med den sidste server viser også, hvor du spiller.
+                let text = std::fs::read(path).map_err(io)?;
+                let text = String::from_utf8_lossy(&text);
+                z.start_file(name.as_str(), o).map_err(zip_err)?;
+                for l in text.split_inclusive('\n').filter(|l| !l.starts_with("lastServer:")) { z.write_all(l.as_bytes()).map_err(io)?; }
+                continue;
+            }
             let mut from = std::fs::File::open(path).map_err(io)?;
             z.start_file(name.as_str(), o.large_file(from.metadata().map_err(io)?.len() > 0xf000_0000)).map_err(zip_err)?;
             std::io::copy(&mut from, &mut z).map_err(io)?;

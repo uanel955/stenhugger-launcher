@@ -77,7 +77,9 @@ pub fn read_json(file: &Path) -> Res<Value> {
 pub fn write_file(file: &Path, data: &[u8]) -> Res<()> {
     if let Some(dir) = file.parent() { fs::create_dir_all(dir).map_err(io)?; }
     let tmp = beside(file, "tmp");
-    fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, file)).map_err(|e| { let _ = fs::remove_file(&tmp); io(e) })
+    // Skal ligge på disken, før den får navnet. Ellers kan et strømsvigt efterlade en tom fil på den gamles plads.
+    let save = || { let mut f = File::create(&tmp)?; std::io::Write::write_all(&mut f, data)?; f.sync_all() };
+    save().and_then(|_| fs::rename(&tmp, file)).map_err(|e| { let _ = fs::remove_file(&tmp); io(e) })
 }
 
 pub fn write_json<T: Serialize>(file: &Path, data: &T) -> Res<()> {

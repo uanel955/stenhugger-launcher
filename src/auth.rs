@@ -59,6 +59,7 @@ pub fn wait_for_login(client_id: &str, code: &Code, cancel: &Cancel) -> Res<Acco
                 Some("slow_down") => interval += 5,
                 Some("authorization_declined") => return Err("Login blev afvist.".into()),
                 Some("expired_token") => break,
+                _ if !e.server => {} // nettet var væk et øjeblik; koden gælder stadig
                 _ => return Err(e.msg),
             },
         }

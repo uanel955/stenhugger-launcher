@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use stenhugger::backup::{Backups, Make, Settings};
+use stenhugger::backup::{Backups, Make, Scope, Settings};
 use stenhugger::files::*;
 use stenhugger::version::*;
 use stenhugger::{catalog, content, engine, folders, install, launch, names, optimize, system};
@@ -90,10 +90,10 @@ fn zip_aldrig_uden_for_mappen() {
     let t = Tmp::new();
     let f = t.0.join("a.zip");
     make_zip(&f, "sub/a.dll", b"indhold");
-    install::extract(&f, &t.0.join("ud"), &Lib::default()).unwrap();
+    install::extract(&f, &t.0.join("ud"), &Lib::default(), false).unwrap();
     assert_eq!(get(&t.0, "ud/sub/a.dll").unwrap(), "indhold");
     make_zip(&f, "../ond.dll", b"x");
-    assert!(install::extract(&f, &t.0.join("ud"), &Lib::default()).unwrap_err().contains("Ugyldig filsti"));
+    assert!(install::extract(&f, &t.0.join("ud"), &Lib::default(), false).unwrap_err().contains("Ugyldig filsti"));
     assert!(!t.0.join("ond.dll").exists());
     let windows_only: &[&str] = if cfg!(windows) { &[r"..\x", r"\x"] } else { &[] };
     for bad in ["../x", r"C:\x", "/x", "a/../../x", "C:x"].iter().chain(windows_only) { assert!(safe_join(&t.0, bad).is_err(), "{bad}"); }
@@ -115,19 +115,27 @@ fn hukommelse() {
 fn s(mc: &str) -> Settings { Settings { mc: Some(mc.into()), ..Default::default() } }
 fn make<'a>(reason: &'a str, auto: bool, settings: &'a Settings, keep: &'a [String]) -> Make<'a> { Make { reason, auto, settings, keep } }
 
+/// Gendanner og giver de indstillinger, kopien huskede.
+fn back(b: &Backups, g: &Path, id: &str, scope: Scope, now: &Settings, keep: &[String]) -> Res<Settings> {
+    let mut old = None;
+    b.restore("i", g, id, scope, now, keep, &quiet, |s| { old = Some(s); Ok(()) })?;
+    assert!(!g.join(".gendannelse").exists());
+    Ok(old.unwrap())
+}
+
 #[test]
 fn gendan_uden_at_roere_verdener_og_fortryd_igen() {
     let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
     put(&g, "mods/a.jar", "A1"); put(&g, "config/a.cfg", "c1"); put(&g, "saves/V/level.dat", "v1"); put(&g, "saves/V/data/DistantHorizons.sqlite", "stor");
     let one = b.create("i", &g, make("før", true, &s("1"), &[]), &quiet).unwrap();
     put(&g, "mods/a.jar", "A2!"); put(&g, "mods/ny.jar", "N"); put(&g, "saves/V/level.dat", "v2!"); fs::remove_file(g.join("config/a.cfg")).unwrap();
-    assert_eq!(b.restore("i", &g, &one, false, &s("2"), &[], &quiet).unwrap(), s("1"));
+    assert_eq!(back(&b, &g, &one, Scope::Setup, &s("2"), &[]).unwrap(), s("1"));
     let v = |r: &str| get(&g, r);
     assert_eq!((v("mods/a.jar").as_deref(), v("mods/ny.jar"), v("config/a.cfg").as_deref(), v("saves/V/level.dat").as_deref()), (Some("A1"), None, Some("c1"), Some("v2!")));
-    b.restore("i", &g, &one, true, &s("1"), &[], &quiet).unwrap();
+    back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap();
     assert_eq!((v("saves/V/level.dat").as_deref(), v("saves/V/data/DistantHorizons.sqlite").as_deref()), (Some("v1"), Some("stor")));
     let before = b.list("i").unwrap().into_iter().filter(|x| x.reason == "Før gendannelse").next_back().unwrap();
-    assert_eq!(b.restore("i", &g, &before.id, true, &s("1"), &[], &quiet).unwrap(), s("2"));
+    assert_eq!(back(&b, &g, &before.id, Scope::Worlds, &s("1"), &[]).unwrap(), s("2"));
     assert_eq!((v("mods/ny.jar").as_deref(), v("saves/V/level.dat").as_deref()), (Some("N"), Some("v2!")));
 }
 
@@ -147,7 +155,7 @@ fn oprydning_beholder_egne_og_beskyttede() {
     assert_eq!((list[0].id.as_str(), list.len()), (same.as_str(), 17)); // 15 automatiske + den beskyttede + min egen
     let both = [mine.clone(), keep[0].clone()];
     for (id, text) in [(&mine, "egen"), (&keep[0], "auto nummer 0")] {
-        b.restore("i", &g, id, false, &s("1"), &both, &quiet).unwrap();
+        back(&b, &g, id, Scope::Setup, &s("1"), &both).unwrap();
         assert_eq!(get(&g, "mods/a.jar").unwrap(), text);
     }
     b.remove_all("i").unwrap();
@@ -203,6 +211,7 @@ fn laeser_den_gamle_udgaves_data() {
     assert_eq!(now[1]["name"], "To igen");
     // En ødelagt liste må aldrig blive overskrevet af en tom.
     fs::write(t.0.join("instances.json"), "[{").unwrap();
+    let _ = fs::remove_file(t.0.join("instances-kopi.json"));
     assert!(engine::Engine::new(t.0.clone(), Box::new(|| {})).is_err());
     assert_eq!(get(&t.0, "instances.json").unwrap(), "[{");
 }
@@ -527,4 +536,204 @@ fn forge_mods_kan_genkendes() {
     let l = content::list_mods(&t.0);
     assert!(l.iter().all(|m| m.size == fs::metadata(t.0.join("mods").join(&m.file)).unwrap().len() && (now_ms() - m.added).abs() < 60_000));
     assert_eq!(l.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.version.as_str())).collect::<Vec<_>>(), [("jei", "Just Enough Items", ""), ("sba", "Skyblock Addons", "")]);
+}
+
+#[test]
+fn nyere_verdener_overlever_en_gendannelse() {
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    put(&g, "saves/Gammel/level.dat", "1"); put(&g, "servers.dat", "en"); put(&g, "mods/a.jar", "a");
+    let one = b.create("i", &g, make("før", false, &s("1"), &[]), &quiet).unwrap();
+    put(&g, "saves/Gammel/level.dat", "22"); put(&g, "saves/Gammel/ny.mca", "x"); put(&g, "saves/Ny/level.dat", "ny"); put(&g, "servers.dat", "to servere");
+    back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap();
+    let v = |r: &str| get(&g, r);
+    assert_eq!((v("saves/Gammel/level.dat").as_deref(), v("saves/Gammel/ny.mca"), v("saves/Ny/level.dat").as_deref(), v("servers.dat").as_deref()), (Some("1"), None, Some("ny"), Some("to servere")));
+    fs::remove_file(g.join("servers.dat")).unwrap();
+    back(&b, &g, &one, Scope::Setup, &s("1"), &[]).unwrap();
+    assert_eq!(v("servers.dat").as_deref(), Some("en"));
+    // Kopierne fra før gendannelsen bliver ikke skubbet ud af almindelige ændringer.
+    for n in 0..20 { put(&g, "mods/a.jar", &"z".repeat(n + 2)); b.create("i", &g, make("auto", true, &s("1"), &[]), &quiet).unwrap(); }
+    let list = b.list("i").unwrap();
+    assert_eq!((list.iter().filter(|x| x.reason == "Før gendannelse").count(), list.iter().filter(|x| x.reason == "auto").count()), (2, 15));
+}
+
+#[test]
+fn en_fejl_midt_i_gendannelsen_aendrer_intet() {
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    for n in 0..20 { put(&g, &format!("saves/V/region/{n}.mca"), &format!("gammel {n}")); }
+    put(&g, "mods/skrivebeskyttet.jar", "gammel"); put(&g, "mods/vaek.jar", "v");
+    let ro = |f: &str, on: bool| { let f = g.join(f); let mut p = fs::metadata(&f).unwrap().permissions(); p.set_readonly(on); fs::set_permissions(f, p).unwrap(); };
+    ro("mods/skrivebeskyttet.jar", true);
+    let one = b.create("i", &g, make("før", false, &s("1"), &[]), &quiet).unwrap();
+    ro("mods/skrivebeskyttet.jar", false);
+    for n in 0..20 { put(&g, &format!("saves/V/region/{n}.mca"), &format!("nyere udgave {n}")); }
+    put(&g, "mods/skrivebeskyttet.jar", "nyere"); ro("mods/skrivebeskyttet.jar", true);
+    fs::remove_file(g.join("mods/vaek.jar")).unwrap(); put(&g, "mods/ny.jar", "n");
+    let all = |g: &Path| { let mut l: Vec<_> = stenhugger::backup::walk(g, &["mods", "saves"]).into_iter().map(|f| (get(g, &f.rel), f.rel)).collect(); l.sort(); l };
+    let before = all(&g);
+
+    // Filerne er skiftet ud, og så kan indstillingerne ikke gemmes: alt skal tilbage.
+    let e = b.restore("i", &g, &one, Scope::Worlds, &s("1"), &[], &quiet, |_| Err("Disken er fuld.".into())).unwrap_err();
+    assert!(e.contains("Alt er sat tilbage"), "{e}");
+    assert_eq!(all(&g), before);
+    assert!(!g.join(".gendannelse").exists());
+
+    // Strømmen går midt i det: den næste handling retter op.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.restore("i", &g, &one, Scope::Worlds, &s("1"), &[], &quiet, |_| panic!("med vilje"))));
+    assert!(r.is_err() && g.join(".gendannelse/plan.json").exists());
+    stenhugger::backup::settle(&g).unwrap();
+    assert_eq!(all(&g), before);
+
+    // En beskadiget kopi opdages, før noget røres, og efterlader ikke en dårlig fil til den næste kopi.
+    let b = Backups::new(t.0.join("b"));
+    let bad = b.all("i").unwrap().into_iter().find(|s| s.id == one).unwrap().files["saves/V/region/3.mca"].sha1.clone();
+    let object = b.objects().join(&bad[..2]).join(&bad);
+    fs::write(&object, vec![0; fs::metadata(&object).unwrap().len() as usize]).unwrap();
+    assert!(back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap_err().contains("Intet er ændret"));
+    assert_eq!(all(&g), before);
+    assert!(!object.exists());
+    put(&g, "saves/V/region/3.mca", "gammel 3");
+    b.create("i", &g, make("igen", false, &s("1"), &[]), &quiet).unwrap();
+    back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap();
+    assert_eq!((get(&g, "saves/V/region/7.mca").as_deref(), get(&g, "mods/skrivebeskyttet.jar").as_deref(), get(&g, "mods/vaek.jar").as_deref(), get(&g, "mods/ny.jar")), (Some("gammel 7"), Some("gammel"), Some("v"), None));
+}
+
+/// Windows lader ikke en fil flytte, når et andet program har den åben uden at dele den.
+#[cfg(windows)]
+#[test]
+fn en_laast_fil_stopper_gendannelsen_helt() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Tmp::new(); let g = t.0.join("g"); let b = Backups::new(t.0.join("b"));
+    for n in 0..9 { put(&g, &format!("saves/V/{n}.mca"), "gammel"); }
+    let one = b.create("i", &g, make("før", false, &s("1"), &[]), &quiet).unwrap();
+    for n in 0..9 { put(&g, &format!("saves/V/{n}.mca"), "nyere"); }
+    let held = fs::File::options().read(true).share_mode(1).open(g.join("saves/V/5.mca")).unwrap();
+    let e = back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap_err();
+    assert!(e.contains("saves/V/5.mca er i brug") && e.contains("Alt er sat tilbage"), "{e}");
+    for n in 0..9 { assert_eq!(get(&g, &format!("saves/V/{n}.mca")).as_deref(), Some("nyere")); }
+    drop(held);
+    back(&b, &g, &one, Scope::Worlds, &s("1"), &[]).unwrap();
+    assert_eq!(get(&g, "saves/V/5.mca").as_deref(), Some("gammel"));
+}
+
+#[test]
+fn en_beskadiget_kopi_spaerrer_ikke_for_resten() {
+    let t = Tmp::new();
+    let e = start(&t);
+    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::Fabric, ..Default::default() }).unwrap();
+    put(&e.game_dir(&i.id), "mods/a.jar", "a");
+    e.create_backup(&i.id).unwrap();
+    put(&t.0, &format!("backups/instances/{}/daarlig.json", i.id), "\0\0\0");
+    e.toggle_mod(&i.id, "a.jar", false).unwrap();
+    let list = e.backups(&i.id).unwrap();
+    assert_eq!((list.len(), list.iter().filter(|b| b.damaged).count()), (2, 1)); // intet var ændret siden den første, så den genbruges
+    e.delete_backup(&i.id, "daarlig").unwrap();
+    assert!(e.backups(&i.id).unwrap().iter().all(|b| !b.damaged));
+    assert!(e.delete_backup(&i.id, "../../../instances").is_err());
+}
+
+#[test]
+fn beskadiget_liste_hentes_fra_kopien() {
+    let t = Tmp::new();
+    let id = { let e = start(&t); e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), ..Default::default() }).unwrap().id };
+    let size = fs::metadata(t.0.join("instances.json")).unwrap().len();
+    fs::write(t.0.join("instances.json"), vec![0; size as usize]).unwrap();
+    let e = start(&t);
+    assert!(e.instance(&id).is_ok() && e.notice.is_some());
+    assert!(start(&t).notice.is_none());
+    for f in ["instances.json", "instances-kopi.json"] { put(&t.0, f, "x"); }
+    assert!(engine::Engine::new(t.0.clone(), Box::new(|| {})).is_err()); // hellere stoppe end at begynde forfra
+    assert_eq!(get(&t.0, "instances.json").as_deref(), Some("x"));
+}
+
+#[test]
+fn et_koerende_spil_huskes() {
+    let t = Tmp::new();
+    let id = { let e = start(&t); let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), ..Default::default() }).unwrap(); e.create_backup(&i.id).unwrap(); i.id };
+    let mut game = if cfg!(windows) { std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { std::process::Command::new("sleep").arg("60").spawn() }.unwrap();
+    let p = system::Process::of(game.id()).unwrap();
+    assert!(p.alive() && !system::Process { started: p.started + 1, ..p }.alive());
+    write_json(&t.0.join("koerer.json"), &json!({ &id: p, "slettet": p })).unwrap();
+    let e = start(&t);
+    assert_eq!(e.state().status(&id).phase, engine::Phase::Running);
+    let snap = e.backups(&id).unwrap()[0].id.clone();
+    assert!(e.restore_backup(&id, &snap, true).unwrap_err().contains("Luk spillet") && e.rename_instance(&id, "B").is_err() && e.delete_instance(&id).is_err() && e.busy());
+    e.stop(&id, true);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.busy() && std::time::Instant::now() < end { let _ = game.try_wait(); std::thread::sleep(std::time::Duration::from_millis(50)); }
+    assert!(!e.busy() && !p.alive());
+    let _ = game.wait();
+    assert_eq!(e.state().status(&id).phase, engine::Phase::Idle);
+    e.restore_backup(&id, &snap, true).unwrap();
+    assert!(!start(&t).busy());
+}
+
+#[test]
+fn preset_slaas_fra_uden_at_roere_servere_og_egne_pakker() {
+    let t = Tmp::new();
+    let (id, dir, snap) = {
+        let e = start(&t);
+        let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::Fabric, ..Default::default() }).unwrap();
+        let dir = e.game_dir(&i.id);
+        put(&dir, "servers.dat", "en"); put(&dir, "mods/min.jar", "m"); put(&dir, "shaderpacks/mine.zip", "s");
+        e.create_backup(&i.id).unwrap();
+        (i.id.clone(), dir, e.backups(&i.id).unwrap()[0].id.clone())
+    };
+    put(&dir, "mods/sodium.jar", "x"); put(&dir, "shaderpacks/preset.zip", "p"); put(&dir, "servers.dat", "to servere"); put(&dir, "resourcepacks/egen.zip", "e");
+    let set = |snap: &str| { let mut l = read_json(&t.0.join("instances.json")).unwrap(); l[0]["profile"] = "fps".into(); l[0]["undo"] = json!({ "snapshot": snap, "profile": "Maksimal FPS", "packs": ["shaderpacks/preset.zip"] }); write_json(&t.0.join("instances.json"), &l).unwrap(); };
+    set(&snap);
+    let e = start(&t);
+    // En mod, der fortrydes, må ikke tage muligheden for at slå presettet fra med sig.
+    e.toggle_mod(&id, "min.jar", false).unwrap();
+    let last = e.backups(&id).unwrap()[0].id.clone();
+    e.restore_backup(&id, &last, false).unwrap();
+    assert!(e.instance(&id).unwrap().undo.is_some());
+    assert!(e.undo_plan(&id).unwrap());
+    let has = |r: &str| dir.join(r).exists();
+    assert_eq!([has("mods/sodium.jar"), has("shaderpacks/preset.zip"), has("mods/min.jar"), has("shaderpacks/mine.zip"), has("resourcepacks/egen.zip")], [false, false, true, true, true]);
+    assert_eq!(get(&dir, "servers.dat").as_deref(), Some("to servere"));
+    drop(e);
+    set("findes-ikke");
+    let e = start(&t);
+    assert!(!e.undo_plan(&id).unwrap());
+    let i = e.instance(&id).unwrap();
+    assert!(i.profile.is_none() && i.undo.is_none());
+}
+
+#[test]
+fn reparation_og_eksport() {
+    let t = Tmp::new();
+    let f = t.0.join("a.zip");
+    make_zip(&f, "a.dll", b"indhold");
+    put(&t.0, "ud/a.dll", "skadet!");
+    install::extract(&f, &t.0.join("ud"), &Lib::default(), false).unwrap();
+    assert_eq!(get(&t.0, "ud/a.dll").unwrap(), "skadet!");
+    install::extract(&f, &t.0.join("ud"), &Lib::default(), true).unwrap();
+    assert_eq!(get(&t.0, "ud/a.dll").unwrap(), "indhold");
+
+    put(&t.0, "g/options.txt", "fov:0.5\nlastServer:min.hemmelige.server\nlang:da_dk\n");
+    let out = t.0.join("p.mrpack");
+    stenhugger::pack::export("P", "1.21.11", None, &t.0.join("g"), &out, false, &quiet).unwrap();
+    let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("overrides/options.txt").unwrap(), &mut text).unwrap();
+    assert_eq!(text, "fov:0.5\nlang:da_dk\n");
+    assert_eq!(content::forge_mod("[[ mods ]]\nmodId='a'\ndisplayName=\"A\"\nversion=\"1\"\n [[dependencies.a]]\nmodId=\"b\"", "").unwrap().0, "a");
+}
+
+/// Stop skal virke som krydset: vinduet får besked om at lukke, og processen bliver ikke slået ihjel.
+#[cfg(windows)]
+#[test]
+fn stop_beder_vinduet_om_at_lukke() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let me = system::Process::of(std::process::id()).unwrap();
+    assert!(!system::Process { started: me.started + 1, ..me }.close()); // et genbrugt nummer røres ikke
+    unsafe {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let w = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 80, 80, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        assert!(!w.is_null());
+        assert!(me.close());
+        let mut m: MSG = std::mem::zeroed();
+        assert!(PeekMessageW(&mut m, w, WM_CLOSE, WM_CLOSE, PM_REMOVE) != 0);
+        DestroyWindow(w);
+    }
 }

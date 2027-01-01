@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -12,9 +13,21 @@ pub struct Java { pub version: String, pub major: u32, pub exe: PathBuf }
 #[derive(Clone, Debug, Default)]
 pub struct Hardware { pub cpu: String, pub threads: usize, pub ram_mb: u64, pub os: String, pub gpu: String, pub vram_mb: u64, pub javas: Vec<Java> }
 
+/// Windows' egen mappe. Uden hele stien ville en fil med samme navn ved siden af launcheren blive kørt i stedet.
+#[cfg(windows)]
+fn system_dir() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() { return PathBuf::from(r"C:\Windows\System32"); }
+    PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]))
+}
+#[cfg(not(windows))]
+fn system_dir() -> PathBuf { PathBuf::from("/usr/bin") }
+
 /// Kører et af Windows' egne værktøjer uden at vise et konsolvindue.
 fn tool(name: &str, args: &[&str]) -> String {
-    let mut c = Command::new(name);
+    let mut c = Command::new(system_dir().join(name));
     c.args(args);
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
@@ -108,6 +121,74 @@ pub fn memory_of(pid: u32) -> Option<u64> {
     let out = tool("tasklist.exe", &["/fi", &format!("PID eq {pid}"), "/fo", "csv", "/nh"]);
     let kb: String = out.trim().split("\",\"").nth(4)?.chars().filter(|c| c.is_ascii_digit()).collect();
     kb.parse::<u64>().ok().map(|k| k / 1024)
+}
+
+/* ---------- Spillets proces ---------- */
+
+/// Et nummer kan genbruges af et andet program, så starttidspunktet hører med.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Process { pub pid: u32, pub started: u64 }
+
+impl Process {
+    pub fn of(pid: u32) -> Option<Process> { started(pid).map(|started| Process { pid, started }) }
+    pub fn alive(&self) -> bool { started(self.pid) == Some(self.started) }
+
+    /// Beder vinduet om at lukke, ligesom krydset. Spillet gemmer så selv først. Falsk, hvis der ikke er et vindue.
+    #[cfg(windows)]
+    pub fn close(&self) -> bool {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+        struct Search { pid: u32, found: bool }
+        unsafe extern "system" fn each(w: HWND, p: LPARAM) -> BOOL {
+            let s = &mut *(p as *mut Search);
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, &mut pid);
+            if pid == s.pid && IsWindowVisible(w) != 0 && PostMessageW(w, WM_CLOSE, 0, 0) != 0 { s.found = true; }
+            1
+        }
+        if !self.alive() { return false; }
+        let mut s = Search { pid: self.pid, found: false };
+        unsafe { EnumWindows(Some(each), &mut s as *mut Search as LPARAM); }
+        s.found
+    }
+    #[cfg(not(windows))]
+    pub fn close(&self) -> bool { false }
+
+    #[cfg(windows)]
+    pub fn kill(&self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, self.pid);
+            if h.is_null() { return; }
+            if self.alive() { TerminateProcess(h, 1); }
+            CloseHandle(h);
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn kill(&self) { if self.alive() { let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status(); } }
+}
+
+/// Hvornår processen startede, eller None hvis den ikke kører længere.
+#[cfg(windows)]
+fn started(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return None; }
+        let none = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut from, mut a, mut b, mut c, mut code) = (none, none, none, none, 0);
+        let ok = GetProcessTimes(h, &mut from, &mut a, &mut b, &mut c) != 0 && GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        CloseHandle(h);
+        ok.then(|| (from.dwHighDateTime as u64) << 32 | from.dwLowDateTime as u64)
+    }
+}
+#[cfg(not(windows))]
+fn started(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
+    if f.first() == Some(&"Z") { None } else { f.get(19)?.parse().ok() }
 }
 
 /* ---------- Kryptering med Windows' egen databeskyttelse ---------- */

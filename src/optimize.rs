@@ -282,7 +282,7 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
             Kind::Loader => done.fabric = true,
             Kind::Memory => done.memory_mb = Some(c.memory),
             Kind::Java => done.auto_java = true,
-            Kind::Options => { let f = game_dir.join("options.txt"); let text = fs::read_to_string(&f).map_err(io)?; fs::write(&f, edit_options(&text, &c.options)).map_err(io)?; }
+            Kind::Options => { let f = game_dir.join("options.txt"); let text = fs::read_to_string(&f).map_err(io)?; write_file(&f, edit_options(&text, &c.options).as_bytes())?; }
             Kind::Mod => {}
         }
     }

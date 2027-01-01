@@ -37,6 +37,7 @@ pub fn prepare_home() {
     for n in 1..=9 { make(&format!("Server {n}"), "1.21.11", true, 4096); }
     e.create_backup(&a).unwrap();
     e.toggle_mod(&a, "zoomer.jar", false).unwrap();
+    std::fs::write(home.join("backups").join("instances").join(&a).join("daarlig.json"), b"x").unwrap();
     let mut list = stenhugger::files::read_json(&home.join("instances.json")).unwrap();
     list[0]["favorite"] = true.into();
     list[1]["favorite"] = true.into();
@@ -108,7 +109,11 @@ impl Script {
             ("3-slaa-fra", None, Box::new(|a| { a.planning = Planning::None; a.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }), now()),
             ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.dialog = None; a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
             ("4-kopier", Some([1024.0, 740.0]), tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),
-            ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap()[0].clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
+            ("4-gendan", None, Box::new(|a| { let b = a.snaps.as_ref().unwrap().iter().find(|b| !b.damaged).unwrap().clone(); a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: true }); }), now()),
+            ("5-uden-fabric", None, Box::new(|a| { a.dialog = None; a.eng.state().instances[0].loader = "vanilla".into(); let id = a.eng.state().instances[0].id.clone(); a.select(&id); a.show_tab(Tab::Perf); }), Box::new(|a| a.fabric_versions.is_some() && a.forge_versions.is_some())),
+            ("5-uden-fabric-mods", None, Box::new(|a| { a.show_tab(Tab::Mods); a.open_finder(stenhugger::catalog::Shelf::Mods); }), now()),
+            ("5-stop", None, Box::new(move |a| { let i = id(a); a.eng.state().instances[0].loader = "forge".into(); a.select(&i); a.show_tab(Tab::Overview); a.eng.set_status(&i, Status { phase: Phase::Running, used_mb: Some(3100), ..Default::default() }); a.dialog = Some(Dialog::Ask { what: Ask::Stop(false), check: false }); }), now()),
+            ("5-lukker", None, Box::new(move |a| { a.dialog = None; a.eng.set_status(&id(a), Status { phase: Phase::Running, label: "Lukker spillet, når verdenen er gemt".into(), closing: true, ..Default::default() }); }), now()),
             ("6-log", None, Box::new(move |a| {
                 a.dialog = None;
                 let i = id(a);

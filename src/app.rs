@@ -34,7 +34,7 @@ pub enum Tab { Overview, Mods, Perf, Backups, Log }
 pub const TABS: [(Tab, &str); 5] = [(Tab::Overview, "Overblik"), (Tab::Mods, "Mods"), (Tab::Perf, "Presets"), (Tab::Backups, "Tidligere versioner"), (Tab::Log, "Log")];
 const FOLDERS: [(&str, &str); 6] = [("Instans", ""), ("Verdener", "saves"), ("Skærmbilleder", "screenshots"), ("Ressourcepakker", "resourcepacks"), ("Shaders", "shaderpacks"), ("Config", "config")];
 
-pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary) }
+pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary), /** Sand, hvis spillet skal lukkes uden at gemme. */ Stop(bool) }
 
 pub enum Dialog {
     StartMenu { busy: bool, error: String },
@@ -125,6 +125,8 @@ pub struct App {
     anchor: Option<String>,
     /// Kolonnen, de installerede mods er sorteret efter, og om det er omvendt.
     pub sort: (usize, bool),
+    /// Hvad knappen nederst sidst betød, og siden hvornår.
+    footer_was: Option<(String, Phase, bool, Instant)>,
     pub form: Tuning,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
@@ -147,7 +149,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, sort: (0, false), tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, forge_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, sort: (0, false), footer_was: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, forge_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             auto_upgrade: false,
@@ -161,6 +163,7 @@ impl App {
         let first = app.instances().first().map(|i| i.id.clone());
         match first { Some(id) => app.select(&id), None => app.open_welcome() }
         app.load_versions();
+        if let Some(n) = app.eng.notice.clone() { app.notice = n; }
         if std::env::args().any(|a| a == startmenu::PLACED) { app.notice = "Stenhugger ligger nu i Start-menuen. Du kan slette den fil, du hentede.".into(); }
         app.loose = matches!((Place::of_user(), std::env::current_exe()), (Some(p), Ok(me)) if !p.done(&me));
         // Spørg kun én gang. Bagefter kan det gøres fra Overblik.
@@ -432,11 +435,20 @@ impl App {
     fn footer(&mut self, ui: &mut Ui, i: &Instance, s: &Status) {
         let rect = ui.max_rect();
         hline(ui, rect);
-        let (text, look) = match s.phase { Phase::Idle => (if self.logged_in() { "Spil" } else { "Log ind" }, Look::Primary), Phase::Installing => ("Annullér", Look::Plain), Phase::Running => ("Stop", Look::Plain), Phase::Working => ("Vent", Look::Plain) };
+        let (text, look) = match s.phase { Phase::Idle => (if self.logged_in() { "Spil" } else { "Log ind" }, Look::Primary), Phase::Installing => ("Annullér", Look::Plain), Phase::Running if s.closing => ("Tving luk", Look::Danger), Phase::Running => ("Stop", Look::Plain), Phase::Working => ("Vent", Look::Plain) };
         let size = vec2(136.0, 42.0);
         let spot = Rect::from_min_size(pos2(rect.right() - 24.0 - size.x, rect.center().y - size.y / 2.0), size);
         let r = ui.allocate_new_ui(UiBuilder::new().max_rect(spot), |ui| sized_button(ui, text, look, s.phase != Phase::Working, 17.0, size)).inner;
-        if r.clicked() { if s.phase == Phase::Idle { self.play(false); } else { self.eng.stop(&i.id); } }
+        // Skifter knappen betydning, gælder et tryk først lidt efter. Ellers ville et dobbeltklik på Spil også annullere.
+        if self.footer_was.as_ref().is_none_or(|w| w.0 != i.id) { self.footer_was = Some((i.id.clone(), s.phase, s.closing, Instant::now() - Duration::from_secs(1))); }
+        if let Some(w) = self.footer_was.as_mut().filter(|w| (w.1, w.2) != (s.phase, s.closing)) { (w.1, w.2, w.3) = (s.phase, s.closing, Instant::now()); }
+        if r.clicked() && self.footer_was.as_ref().is_some_and(|w| w.3.elapsed() >= Duration::from_secs(1)) {
+            match s.phase {
+                Phase::Idle => self.play(false),
+                Phase::Running => self.dialog = Some(Dialog::Ask { what: Ask::Stop(s.closing), check: false }),
+                _ => self.eng.stop(&i.id, false),
+            }
+        }
 
         let step = match s.phase {
             _ if !s.label.is_empty() => s.label.clone(),
@@ -549,7 +561,8 @@ impl App {
         self.undo_line(ui, idle);
         self.updates_list(ui, i, idle);
         let Some(mods) = sorted else { hint(ui, "Læser..."); return };
-        if i.kind() == Loader::None { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under \"Find mods\", så skifter den til Fabric."); }
+        if let Some(why) = self.no_fabric(i) { hint(ui, &why); }
+        else if i.kind() == Loader::None { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under \"Find mods\", så skifter den til Fabric."); }
         else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller vælg et preset under Presets."); }
         if mods.is_empty() { return; }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -776,7 +789,9 @@ impl App {
     fn find_page(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
         let (mut again, mut more, mut add) = (false, false, None);
         self.undo_line(ui, idle);
+        let blocked = self.no_fabric(i);
         let Some(f) = &mut self.finder else { return };
+        if let Some(why) = blocked.filter(|_| f.shelf == Shelf::Mods) { hint(ui, &why); return; }
         let what = if f.shelf == Shelf::Mods && f.client { "klient-mods".into() } else { f.shelf.name().to_lowercase() };
         let r = ui.horizontal(|ui| {
             let filter = if f.shelf == Shelf::Mods { 176.0 } else { 0.0 };
@@ -818,7 +833,15 @@ impl App {
         if let Some(h) = add { self.ask_add(h); }
     }
 
+    /// Hvorfor en instans uden mod-loader ikke kan få mods. Fabric findes ikke til de gamle versioner.
+    fn no_fabric(&self, i: &Instance) -> Option<String> {
+        if i.kind() != Loader::None || self.fabric_versions.as_ref()?.contains(&i.mc) { return None; }
+        let forge = self.forge_versions.as_ref().is_some_and(|v| v.contains(&i.mc));
+        Some(format!("Fabric findes ikke til Minecraft {}.{}", i.mc, if forge { " Vil du bruge mods, så opret en ny instans med Forge." } else { "" }))
+    }
+
     fn perf_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        if let Some(why) = self.no_fabric(i) { hint(ui, &format!("Presets kræver Fabric. {why}")); return self.memory(ui, i, idle); }
         if i.kind() == Loader::Forge { hint(ui, "Presets er lavet til Fabric. Til denne instans finder du selv mods under Mods."); return self.memory(ui, i, idle); }
         let open = match &self.planning { Planning::Loading(p) => Some(p.clone()), Planning::Ready { plan, .. } => Some(plan.profile.clone()), Planning::None => None };
         let active = i.profile.as_deref().filter(|_| preset(i).is_some());
@@ -900,7 +923,7 @@ impl App {
     fn backups_tab(&mut self, ui: &mut Ui, idle: bool) {
         ui.horizontal_wrapped(|ui| {
             if button(ui, "Tag kopi nu", Look::Accent, idle).clicked() { self.act(|e, id| e.create_backup(id).map(|_| "Kopien er gemt.".into())); }
-            ui.label(dim("Launcheren tager selv en kopi før hver ændring.")).on_hover_text("De 15 nyeste automatiske kopier gemmes. Dem, du selv tager, bliver liggende.");
+            ui.label(dim("Launcheren tager selv en kopi, før mods og presets ændres.")).on_hover_text("De 15 nyeste automatiske kopier og de 15 nyeste fra før en gendannelse gemmes. Dem, du selv tager, bliver liggende.");
         });
         let Some(list) = self.snaps.clone() else { hint(ui, "Læser..."); return };
         if list.is_empty() { hint(ui, "Ingen kopier endnu."); }
@@ -909,11 +932,14 @@ impl App {
             row(ui, 52.0, |ui, rect| {
                 let at = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(rect.width() - 190.0, 20.0));
                 line(ui, at, &b.reason, bold_font(SIZE), INK);
-                line(ui, at.translate(vec2(0.0, 20.0)), &format!("{}: {}, {} mods, {} {}, {}", ago(b.at), b.mc, b.mods, b.worlds, if b.worlds == 1 { "verden" } else { "verdener" }, mb(b.bytes)), font(13.0), DIM);
+                if b.damaged { line(ui, at.translate(vec2(0.0, 20.0)), "Kan ikke læses. Slet den, så der igen kan ryddes op i gamle kopier.", font(13.0), AMBER); }
+                else { line(ui, at.translate(vec2(0.0, 20.0)), &format!("{}: {}, {} mods, {} {}, {}", ago(b.at), b.mc, b.mods, b.worlds, if b.worlds == 1 { "verden" } else { "verdener" }, mb(b.bytes)), font(13.0), DIM); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let older = self.current().is_some_and(|i| i.mc != b.mc);
                     on_hover(ui, rect, &b.id, |ui| {
-                        let (del, back) = (button(ui, "Slet", Look::Danger, idle), button(ui, "Gendan", Look::Plain, idle));
+                        let del = button(ui, "Slet", Look::Danger, idle);
+                        if b.damaged { if del.clicked() { self.dialog = Some(Dialog::Ask { what: Ask::DeleteBackup(b.clone()), check: false }); } return del.has_focus(); }
+                        let back = button(ui, "Gendan", Look::Plain, idle);
                         if del.clicked() { self.dialog = Some(Dialog::Ask { what: Ask::DeleteBackup(b.clone()), check: false }); }
                         if back.clicked() { self.dialog = Some(Dialog::Ask { what: Ask::Restore(b.clone()), check: older && b.worlds > 0 }); }
                         del.has_focus() || back.has_focus()
@@ -1031,7 +1057,7 @@ impl App {
             Dialog::Add { plan, .. } => format!("Tilføj {}?", plan.title),
             Dialog::StartMenu { .. } => "Vil du have Stenhugger i Start-menuen?".into(),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
-            Dialog::Ask { what, .. } => match what { Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into(), Ask::PresetOff => format!("Slå {} fra?", inst.as_ref().and_then(preset).unwrap_or("presettet")) },
+            Dialog::Ask { what, .. } => match what { Ask::Stop(_) => "Stop Minecraft?".into(), Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(_) => "Gendan kopien?".into(), Ask::DeleteBackup(_) => "Slet kopien?".into(), Ask::PresetOff => format!("Slå {} fra?", inst.as_ref().and_then(preset).unwrap_or("presettet")) },
         };
         let modal = Modal::new(Id::new("dialog")).backdrop_color(Color32::from_rgba_unmultiplied(12, 14, 17, 178)).frame(Frame::new().fill(PAPER).stroke(Stroke::new(1.0_f32, LINE))).show(ctx, |ui| {
             ui.set_width(478.0);
@@ -1104,13 +1130,18 @@ impl App {
                         let (text, yes, look, extra) = match what {
                             Ask::Delete => ("Verdener og mods flyttes til papirkurven, så du kan hente dem tilbage derfra. Instansens sikkerhedskopier slettes for altid.".into(), "Slet instans", Look::Danger, None),
                             Ask::PresetOff => (if inst.as_ref().is_some_and(|i| i.undo.is_some()) {
-                                "Mods, config og indstillinger bliver, som de var før presettet. Mods, du selv har tilføjet siden, forsvinder også. Dine verdener røres ikke, og det nuværende gemmes først som en kopi under Tidligere versioner."
+                                "Mods, config og indstillinger bliver, som de var før presettet. Mods, du selv har tilføjet siden, forsvinder også. Dine verdener, din serverliste og de pakker, du selv har hentet, røres ikke, og det nuværende gemmes først som en kopi under Tidligere versioner."
                             } else { "Kopien fra før presettet er væk, så dets mods bliver liggende. Du kan fjerne dem under Mods." }.into(), "Slå fra", Look::Primary, None),
                             Ask::Export => ("Pakken (.mrpack) kan åbnes i blandt andet Prism Launcher og Modrinth App. Config-filer følger med, så tjek dem for private oplysninger, før du deler.".into(), "Vælg placering", Look::Primary, Some("Tag verdener med")),
+                            Ask::Stop(false) => ("Minecraft bliver bedt om at lukke og gemmer selv verdenen først, ligesom hvis du trykker på krydset.".into(), "Stop spillet", Look::Primary, None),
+                            Ask::Stop(true) => ("Spillet er allerede ved at lukke. Tvinger du det, går alt siden sidste gang, det gemte, tabt, og verdenen kan tage skade.".into(), "Tving luk", Look::Danger, None),
                             Ask::DeleteBackup(b) => (format!("Kopien fra {} kan ikke hentes tilbage.", ago(b.at)), "Slet kopi", Look::Danger, None),
                             Ask::Restore(b) => {
                                 let older = if inst.as_ref().is_some_and(|i| i.mc != b.mc) { format!(" Instansen skifter til Minecraft {}. Verdener, der er åbnet i en nyere version, kan blive ødelagt, hvis de ikke gendannes med.", b.mc) } else { String::new() };
-                                (format!("Mods, config og indstillinger bliver som {}. Det nuværende gemmes som en ny kopi først.{older}", ago(b.at)), "Gendan", Look::Primary, (b.worlds > 0).then_some("Sæt også verdenerne tilbage"))
+                                {
+                                    let worlds = if b.worlds > 0 { " Tager du verdenerne med, mister de det, der er sket i dem siden. Verdener, der ikke er i kopien, røres ikke." } else { "" };
+                                    (format!("Mods, config, pakker og indstillinger bliver som {}. Det nuværende gemmes som en ny kopi først.{worlds}{older}", ago(b.at)), "Gendan", Look::Primary, (b.worlds > 0).then_some("Sæt også verdenerne tilbage"))
+                                }
                             }
                         };
                         hint(ui, &text);
@@ -1130,8 +1161,9 @@ impl App {
 
     fn confirmed(&mut self, what: Ask, on: bool) {
         match what {
+            Ask::Stop(force) => if let Some(i) = self.selected.clone() { self.eng.stop(&i, force); },
             Ask::DeleteBackup(b) => self.act(move |e, id| e.delete_backup(id, &b.id).map(|_| String::new())),
-            Ask::PresetOff => self.act(|e, id| e.undo_plan(id).map(|_| "Presettet er slået fra.".into())),
+            Ask::PresetOff => self.act(|e, id| e.undo_plan(id).map(|all| if all { "Presettet er slået fra." } else { "Presettet er slået fra. Kopien fra før er væk, så dets mods ligger stadig under Mods." }.into())),
             Ask::Restore(b) => self.act(move |e, id| e.restore_backup(id, &b.id, on).map(|_| "Kopien er gendannet.".into())),
             Ask::Export => {
                 let name: String = self.current().map(|i| i.name).unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || " ._-".contains(*c)).collect();
@@ -1146,8 +1178,7 @@ impl App {
                 let me = id.clone();
                 self.job(move |e| e.delete_instance(&id), move |a, r| {
                     if let Err(e) = r { a.eng.set_error(&me, Some(e)); }
-                    if a.current().is_some() { return; }
-                    match a.instances().first() { Some(i) => { let id = i.id.clone(); a.select(&id); } None => { a.selected = None; a.open_welcome(); } }
+                    if a.instances().is_empty() { a.selected = None; if !a.welcome.open { a.open_welcome(); } }
                 });
             }
         }
@@ -1159,6 +1190,8 @@ impl App {
         let ended = self.selected.as_ref().is_some_and(|id| now.get(id) == Some(&Phase::Idle) && self.phases.get(id).is_some_and(|p| *p != Phase::Idle));
         self.phases = now;
         if ended { self.refresh(); }
+        // Er den valgte slettet, vises den næste. En ny, der er ved at blive oprettet, får lov at blive stående.
+        if !self.welcome.open && self.current().is_none() { if let Some(i) = self.instances().first() { let id = i.id.clone(); self.select(&id); } }
     }
 }
 
@@ -1356,9 +1389,11 @@ impl eframe::App for App {
         if self.auto_upgrade && self.upgrade.ready.is_some() { self.auto_upgrade = false; self.install_upgrade(); }
 
         // En halv gendannelse ville efterlade instansen i stykker.
-        if ctx.input(|i| i.viewport().close_requested()) && self.eng.working() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.notice = "Launcheren er ved at ændre filer. Luk den om et øjeblik.".into();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.eng.working() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.notice = "Launcheren er ved at ændre filer. Luk den om et øjeblik.".into();
+            } else { self.eng.stop_installing(); }
         }
         if self.dialog.is_none() && !self.welcome.open {
             for ((tab, _), key) in TABS.iter().zip([Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]) {

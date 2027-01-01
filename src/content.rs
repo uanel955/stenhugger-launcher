@@ -37,8 +37,8 @@ fn read_mod(file: &Path) -> Option<(String, String, String)> {
 
 /// Navnet på en Forge-mod. Kun de første linjer om modden læses, så en hel TOML-læser er ikke nødvendig.
 pub fn forge_mod(toml: &str, manifest: &str) -> Option<(String, String, String)> {
-    let part = toml.split_once("[[mods]]")?.1;
-    let part = part.split("\n[[").next().unwrap_or(part);
+    let part = regex::Regex::new(r"(?m)^\s*\[\[\s*mods\s*\]\]").unwrap().splitn(toml, 2).nth(1)?;
+    let part = regex::Regex::new(r"(?m)^\s*\[\[").unwrap().split(part).next().unwrap_or(part);
     let get = |k: &str| regex::Regex::new(&format!(r#"(?m)^\s*{k}\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')"#)).unwrap().captures(part).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).unwrap_or_default();
     let mut version = get("version");
     if version.contains("${") { version = manifest.lines().find_map(|l| l.strip_prefix("Implementation-Version:")).unwrap_or("").trim().into(); }

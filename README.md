@@ -10,7 +10,7 @@ Website: https://stenhugger.vercel.app/
 - Find, add and update mods, shaders and resource packs from Modrinth.
 - Fabric or Forge, chosen for each instance. Mods can be filtered to client-only ones.
 - Presets show what they change, and can be turned off again.
-- The launcher takes a backup before it changes mods or settings.
+- The launcher takes a backup before it changes mods, turns a preset on or off, or restores an older version.
 - Clone an instance, or export it as `.mrpack`.
 
 You need to sign in with a Microsoft account that owns Minecraft: Java Edition to play. You enter your password only on Microsoft's own page.

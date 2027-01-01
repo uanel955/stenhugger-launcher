@@ -74,11 +74,15 @@ impl Installer {
         Ok(pick["loader"]["version"].as_str().unwrap_or("").into())
     }
 
-    fn fabric(&self, mc: &str, loader: &str) -> Res<Value> {
+    fn fabric(&self, mc: &str, loader: &str, again: bool) -> Res<Value> {
         let id = format!("fabric-loader-{loader}-{mc}");
         let file = safe_join(&self.dir("versions"), &format!("{id}/{id}.json"))?;
-        if !file.exists() { write_json(&file, &get_json(&format!("{FABRIC}/{}/{}/profile/json", enc(mc), enc(loader)))?)?; }
-        read_json(&file)
+        let have = read_json(&file).ok().filter(|v| v["mainClass"].is_string() || v["mainClass"].is_object());
+        if let Some(v) = have.as_ref().filter(|_| !again) { return Ok(v.clone()); }
+        match get_json(&format!("{FABRIC}/{}/{}/profile/json", enc(mc), enc(loader))) {
+            Ok(v) => { write_json(&file, &v)?; Ok(v) }
+            Err(e) => have.ok_or(e.msg),
+        }
     }
 
     /// Hvilken Java versionen kræver, læst fra den gemte version eller hentet.
@@ -132,7 +136,7 @@ impl Installer {
                 (o.status)("Installerer Forge. Det tager et øjeblik første gang", 0, 0);
                 merge_versions(&base, &self.forge(mc, v, &java, cancel, o.full)?)
             }
-            Some((_, v)) => merge_versions(&base, &self.fabric(mc, v)?),
+            Some((_, v)) => merge_versions(&base, &self.fabric(mc, v, o.full)?),
             None => base.clone(),
         };
         let (classpath, natives) = resolve_libraries(&version, &this_host())?;
@@ -176,7 +180,7 @@ impl Installer {
             pool(&objects, 16, &|| {}, |(name, h, size)| {
                 cancel.check()?;
                 let dest = safe_join(&game_assets, name)?;
-                if is_good(&dest, Some(*size), None, false) { return Ok(()); }
+                if is_good(&dest, Some(*size), Some(h), o.full) { return Ok(()); }
                 fs::create_dir_all(dest.parent().unwrap()).map_err(io)?;
                 fs::copy(self.dir(&rel(h)), dest).map(|_| ()).map_err(io)
             })?;
@@ -184,7 +188,7 @@ impl Installer {
 
         let natives_dir = self.dir(&format!("versions/{mc}/natives"));
         for sub in ["java", "jna", "lwjgl", "netty"] { fs::create_dir_all(natives_dir.join(sub)).map_err(io)?; }
-        for n in &natives { extract(&self.dir(&format!("libraries/{}", n.path)), &natives_dir, n)?; }
+        for n in &natives { extract(&self.dir(&format!("libraries/{}", n.path)), &natives_dir, n, o.full)?; }
 
         let java = java_for(&version, o.full)?;
         cancel.check()?;
@@ -192,7 +196,7 @@ impl Installer {
         if let Some((Loader::Forge, v)) = o.loader {
             // Forge springer spillets egen fil over ud fra navnet, så den skal hedde det samme som versionen.
             let own = safe_join(&self.forge_dir(mc, v)?, &format!("{}.jar", version["id"].as_str().unwrap_or("forge")))?;
-            if !is_good(&own, fs::metadata(&jar).ok().map(|m| m.len()), None, false) { fs::copy(&jar, &own).map_err(io)?; }
+            if o.full || !is_good(&own, fs::metadata(&jar).ok().map(|m| m.len()), None, false) { fs::copy(&jar, &own).map_err(io)?; }
             jar = own;
         }
         let mut paths: Vec<PathBuf> = vec![];
@@ -201,7 +205,7 @@ impl Installer {
     }
 }
 
-pub fn extract(zip_file: &Path, dest_dir: &Path, lib: &Lib) -> Res<()> {
+pub fn extract(zip_file: &Path, dest_dir: &Path, lib: &Lib, full: bool) -> Res<()> {
     let bad = |e: zip::result::ZipError| format!("Beskadiget zip-fil: {e}");
     let mut z = zip::ZipArchive::new(fs::File::open(zip_file).map_err(io)?).map_err(bad)?;
     for i in 0..z.len() {
@@ -209,10 +213,14 @@ pub fn extract(zip_file: &Path, dest_dir: &Path, lib: &Lib) -> Res<()> {
         let name = e.name().to_string();
         if e.is_dir() || lib.exclude.iter().any(|x| name.starts_with(x)) { continue; }
         let dest = safe_join(dest_dir, &name)?;
-        // En kørende instans kan have låst DLL'en; samme størrelse betyder, at den allerede er pakket ud.
-        if fs::metadata(&dest).is_ok_and(|m| m.len() == e.size()) { continue; }
+        // En kørende instans kan have låst DLL'en, så den skrives kun, hvis den ikke allerede er der. Ved reparation tjekkes indholdet.
+        let size = e.size();
+        if !full && fs::metadata(&dest).is_ok_and(|m| m.len() == size) { continue; }
+        let mut data = vec![];
+        std::io::copy(&mut e, &mut data).map_err(io)?;
+        if fs::read(&dest).is_ok_and(|have| have == data) { continue; }
         fs::create_dir_all(dest.parent().unwrap()).map_err(io)?;
-        std::io::copy(&mut e, &mut fs::File::create(&dest).map_err(io)?).map_err(io)?;
+        fs::write(&dest, data).map_err(io)?;
     }
     Ok(())
 }

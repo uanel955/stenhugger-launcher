@@ -19,8 +19,9 @@ fn first_instance(wait: bool) -> bool {
         let name = wide(if cfg!(feature = "selftest") { "Stenhugger-proeve" } else { "Stenhugger-launcher" });
         for _ in 0..if wait { 100 } else { 1 } {
             let lock = CreateMutexW(std::ptr::null(), 0, name.as_ptr()); // lever, til programmet lukker
-            if GetLastError() != ERROR_ALREADY_EXISTS { return true; }
-            CloseHandle(lock); // ellers ville vi selv holde den i live
+            // Nægtes adgangen, kører der allerede en, som er startet som administrator.
+            if !lock.is_null() && GetLastError() != ERROR_ALREADY_EXISTS { return true; }
+            if !lock.is_null() { CloseHandle(lock); } // ellers ville vi selv holde den i live
             if wait { std::thread::sleep(std::time::Duration::from_millis(100)); }
         }
         let w = FindWindowW(std::ptr::null(), wide("Stenhugger").as_ptr());
