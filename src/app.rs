@@ -18,7 +18,7 @@ use stenhugger::modrinth;
 use stenhugger::version::Loader;
 use stenhugger::startmenu::{self, Place};
 use stenhugger::update::Release;
-use stenhugger::optimize::{Change, Kind, COUNTER, gb, recommend_memory, Plan, PROFILES};
+use stenhugger::optimize::{Change, Kind, COUNTER, gb, recommend_memory, Plan, MEASURED, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
@@ -858,6 +858,7 @@ impl App {
                     let title = if id.is_some() && *id == active { format!("{name} (til)") } else { name.to_string() };
                     if card(ui, vec2(width, 58.0), *id == shown, *id == Some("founder"), &title, about, true).clicked() { pick = Some(*id); }
                 }
+                if part.len() < columns { chart(ui, vec2(width, 58.0)); }
             });
         }
         match pick {
@@ -1254,6 +1255,23 @@ fn card(ui: &mut Ui, size: Vec2, on: bool, star: bool, name: &str, about: &str, 
         line(ui, at.translate(vec2(0.0, 21.0)), about, font(13.0), DIM);
         r.on_hover_text(about)
     }).inner
+}
+
+/// To bjælker, der viser forskellen på ren Minecraft og Founder's choice.
+fn chart(ui: &mut Ui, size: Vec2) {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    let top = MEASURED.iter().map(|m| m.1).max().unwrap_or(1) as f32;
+    let (from, room) = (142.0, size.x - 142.0 - 74.0);
+    for (n, (name, fps)) in MEASURED.iter().enumerate() {
+        let color = if n == 0 { DIM } else { AMBER };
+        let at = Rect::from_min_size(rect.min + vec2(12.0, n as f32 * 19.0), vec2(from - 16.0, 18.0));
+        line(ui, at, name, font(13.0), color);
+        let bar = Rect::from_min_size(rect.min + vec2(from, n as f32 * 19.0 + 4.0), vec2(room * *fps as f32 / top, 10.0));
+        ui.painter().rect_filled(bar, 0.0, color);
+        line(ui, Rect::from_min_size(pos2(bar.right() + 8.0, at.top()), vec2(66.0, 18.0)), &format!("{fps} FPS"), font(13.0), color);
+    }
+    line(ui, Rect::from_min_size(rect.min + vec2(12.0, 39.0), vec2(size.x - 24.0, 18.0)), "Målt på vores pc med mange dyr og kister.", font(12.5), DIM);
+    r.on_hover_text("Cirkatal fra Minecraft 26.4.1 i 1920×1080 med 150 dyr og 200 kister. Din egen FPS afhænger af din computer og af, hvad der sker i spillet.");
 }
 
 fn draw_star(p: &eframe::egui::Painter, at: eframe::egui::Pos2, r: f32) {

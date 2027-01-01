@@ -31,7 +31,7 @@ static MODS: [ModInfo; 20] = [
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
     m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
-    m("badoptimizations", "BadOptimizations", "Sparer arbejde, der ikke har med tegning at gøre, så processoren får mindre at lave."),
+    m("better-block-entities", "Better Block Entities", "Tegner kister, skilte og senge meget hurtigere, især når der er mange af dem."),
     m("dynamic-fps", "Dynamic FPS", "Bruger næsten ingen kræfter, når spillet ligger i baggrunden."),
     m("modmenu", "Mod Menu", "En knap i spillets menu, hvor du kan se dine mods og ændre deres indstillinger."),
     m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet. Indstillingerne ligger i Mod Menu."),
@@ -44,7 +44,10 @@ static MODS: [ModInfo; 20] = [
 ];
 fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
 
-pub const CORE: [&str; 7] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "badoptimizations", "dynamic-fps"];
+pub const CORE: [&str; 7] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "better-block-entities", "dynamic-fps"];
+
+/// Målt den 1. januar 2027 i Minecraft 26.4.1, 1920×1080, med 150 dyr og 200 kister omkring spilleren: uden mods og med Founder's choice.
+pub const MEASURED: [(&str, u32); 2] = [("Ren Minecraft", 270), ("Founder's choice", 625)];
 
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str], /** Vises i presettet, men er ikke valgt fra start. */ optional: &'static [&'static str] }
 
