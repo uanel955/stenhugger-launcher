@@ -132,7 +132,7 @@ fn presets_til_og_fra() {
     let i = e.create_instance(&Input { name: "Tom".into(), mc: mc.into(), memory_mb: 2048, ..Default::default() }).unwrap();
     let (plan, basis) = e.plan(&i.id, "quality").unwrap();
     for c in &plan.changes { println!("{:?} {} {} -> {} {}", c.kind, c.title, c.from, c.to, c.experimental); }
-    let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
+    let ids: Vec<String> = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect();
     e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
     let after = e.instance(&i.id).unwrap();
     assert!(after.fabric() && after.undo.is_some());
@@ -157,7 +157,7 @@ fn presets_til_og_fra() {
     for p in ["founder", "lunar", "fps"] {
         let (plan, basis) = e.plan(&i.id, p).unwrap();
         assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
-        let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
+        let ids: Vec<String> = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect();
         let picks = plan.changes.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
         println!("{p}: {picks:?}");
         e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
@@ -183,10 +183,11 @@ fn kun_en_taeller_ad_gangen() {
     for (p, on, off) in [("founder", "stenhugger-counter", "evergreenhud"), ("lunar", "evergreenhud", "stenhugger-counter"), ("founder", "stenhugger-counter", "oneconfig")] {
         let (plan, basis) = e.plan(&i.id, p).unwrap();
         assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
-        let ids: Vec<String> = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect();
+        let ids: Vec<String> = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect();
         e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
         let mods = e.mods(&i.id);
         let has = |id: &str| mods.iter().any(|m| m.enabled && m.id == id);
+        if p == "founder" { assert!(has("freecam") && has("litematica") && !has("wwaypoints") && plan.changes.iter().all(|c| c.id != "wwaypoints" || !c.chosen())); }
         assert!(has(on) && !has(off), "{p}: {:?}", mods.iter().map(|m| (&m.id, m.enabled)).collect::<Vec<_>>());
     }
     assert!(e.plan(&i.id, "founder").unwrap().0.in_place.iter().any(|n| n == "FPS og CPS på skærmen"));

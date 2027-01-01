@@ -170,7 +170,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 for (l, about) in [(Loader::Fabric, "Mods og presets."), (Loader::Forge, "Mods lavet til Forge."), (Loader::None, "Almindeligt Minecraft.")] {
                     let ok = self.offers(l);
-                    if card(ui, vec2((width - 20.0) / 3.0, 58.0), chosen == l, l.name(), if ok { about } else { "Ikke til denne version." }, ok).clicked() { self.welcome.loader = l; }
+                    if card(ui, vec2((width - 20.0) / 3.0, 58.0), chosen == l, false, l.name(), if ok { about } else { "Ikke til denne version." }, ok).clicked() { self.welcome.loader = l; }
                 }
             });
         });

@@ -20,7 +20,7 @@ fn counter(mc: &str) -> Option<&'static [u8]> {
     else if mc == "1.21" || mc.starts_with("1.21.") { Some(include_bytes!("../assets/stenhugger-fps-cps-1.21.jar")) } else { None }
 }
 
-static MODS: [ModInfo; 17] = [
+static MODS: [ModInfo; 20] = [
     m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
     m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
     m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
@@ -37,19 +37,22 @@ static MODS: [ModInfo; 17] = [
     m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet. Indstillingerne ligger i Mod Menu."),
     m("evergreenhud", "EvergreenHUD og OneConfig", "Viser FPS og CPS og åbner en stor menu på højre Shift."),
     m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
+    m("freecam", "Freecam", "Flyv rundt med kameraet, mens du selv bliver stående. F4 slår det til og fra. Nogle servere forbyder det."),
+    m("litematica", "Litematica", "Viser en tegning af det, du vil bygge, inde i verdenen. M åbner menuen."),
+    m("wwaypoints", "Waypoints", "Gem steder i verdenen, og find tilbage til dem."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
 ];
 fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
 
 pub const CORE: [&str; 7] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "badoptimizations", "dynamic-fps"];
 
-pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str] }
+pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str], /** Vises i presettet, men er ikke valgt fra start. */ optional: &'static [&'static str] }
 
 pub static PROFILES: [Profile; 4] = [
-    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright og shaders.", extra: &["modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris"], experimental: &[] },
-    Profile { id: "lunar", name: "Lunar-stil", about: "Founder's choice med en stor menu på højre Shift.", extra: &["evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[] },
-    Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"] },
-    Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"] },
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright, freecam og shaders.", extra: &["modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris", "freecam", "litematica"], experimental: &[], optional: &["wwaypoints"] },
+    Profile { id: "lunar", name: "Lunar-stil", about: "FPS, CPS, zoom og en stor menu på højre Shift.", extra: &["evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[], optional: &[] },
+    Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"], optional: &[] },
+    Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"], optional: &[] },
 ];
 pub fn profile(id: &str) -> Option<&'static Profile> { PROFILES.iter().find(|p| p.id == id) }
 
@@ -112,14 +115,16 @@ pub enum Kind { Loader, Mod, Memory, Java, Options }
 
 #[derive(Clone, Debug)]
 pub struct Change {
-    pub id: String, pub kind: Kind, pub experimental: bool, pub title: String, pub excludes: Option<&'static str>,
+    pub id: String, pub kind: Kind, pub experimental: bool, pub optional: bool, pub title: String, pub excludes: Option<&'static str>,
     pub from: String, pub to: String, pub why: String, pub details: Vec<String>,
     version: Value, memory: u64, options: Vec<(String, String)>,
 }
 
 impl Change {
+    /// Om ændringen er valgt, når presettet åbnes.
+    pub fn chosen(&self) -> bool { !self.experimental && !self.optional }
     fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
-        Change { id: id.into(), kind, experimental: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![] }
+        Change { id: id.into(), kind, experimental: false, optional: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![] }
     }
 }
 
@@ -148,7 +153,7 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
     let mut out = Plan { profile: profile_id.into(), ..Default::default() };
     if !t.fabric { out.changes.push(Change::new("loader", Kind::Loader, "Skift til Fabric", "Uden mods", "Fabric", "Kræves for at bruge mods. Dine verdener kan stadig åbnes.")); }
 
-    let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
+    let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).chain(p.optional).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
     let installed = installed_projects(game_dir)?;
     let found: Mutex<HashMap<&str, (Value, String)>> = Mutex::default();
     let mods = list_mods(game_dir);
@@ -178,7 +183,7 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
         let unstable = if kind != "release" { format!("Kun udgivet som {kind} til {}.", t.mc) } else { String::new() };
         let why = [m.why, &unstable, &needs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", v["version_number"].as_str().unwrap_or("?")) };
-        out.changes.push(Change { experimental: experimental || kind != "release", excludes: m.excludes, ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
+        out.changes.push(Change { experimental: experimental || kind != "release", optional: p.optional.contains(&m.slug), excludes: m.excludes, ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
         out.changes.last_mut().unwrap().version = v;
     }
 

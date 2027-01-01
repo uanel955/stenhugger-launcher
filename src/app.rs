@@ -290,7 +290,7 @@ impl App {
             if !a.is(&me) { return; }
             match r {
                 Ok((plan, _)) if plan.profile != *wanted => {} // et nyere valg er på vej
-                Ok((plan, basis)) => { let picked = plan.changes.iter().filter(|c| !c.experimental).map(|c| c.id.clone()).collect(); a.planning = Planning::Ready { plan, basis, picked }; }
+                Ok((plan, basis)) => { let picked = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect(); a.planning = Planning::Ready { plan, basis, picked }; }
                 Err(e) => { a.planning = Planning::None; a.eng.set_error(&me, Some(e)); }
             }
         });
@@ -856,7 +856,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (id, name, about) in part {
                     let title = if id.is_some() && *id == active { format!("{name} (til)") } else { name.to_string() };
-                    if card(ui, vec2(width, 58.0), *id == shown, &title, about, true).clicked() { pick = Some(*id); }
+                    if card(ui, vec2(width, 58.0), *id == shown, *id == Some("founder"), &title, about, true).clicked() { pick = Some(*id); }
                 }
             });
         }
@@ -880,9 +880,10 @@ impl App {
             Planning::Loading(_) => hint(ui, "Ser, hvad der er i presettet..."),
             Planning::Ready { plan, basis, picked } => {
                 hint(ui, &plan.note);
-                let groups: [(&str, Color32, fn(&Change) -> bool); 3] = [
-                    ("Mods", INK, |c| !c.experimental && matches!(c.kind, Kind::Mod | Kind::Loader)),
-                    ("Indstillinger", INK, |c| !c.experimental && !matches!(c.kind, Kind::Mod | Kind::Loader)),
+                let groups: [(&str, Color32, fn(&Change) -> bool); 4] = [
+                    ("Mods", INK, |c| c.chosen() && matches!(c.kind, Kind::Mod | Kind::Loader)),
+                    ("Indstillinger", INK, |c| c.chosen() && !matches!(c.kind, Kind::Mod | Kind::Loader)),
+                    ("Kan vælges til", INK, |c| c.optional && !c.experimental),
                     ("Eksperimentelt, kan give nedbrud", AMBER, |c| c.experimental),
                 ];
                 for (title, color, belongs) in groups {
@@ -1241,16 +1242,25 @@ fn suggestion(ui: &mut Ui, on: &mut bool, key: &str, is_mod: bool, name: &str, r
 }
 
 /// Et valg blandt flere, tegnet som en boks med navn og én linje.
-fn card(ui: &mut Ui, size: Vec2, on: bool, name: &str, about: &str, enabled: bool) -> Response {
+/// Et kort med stjerne er det, vi anbefaler.
+fn card(ui: &mut Ui, size: Vec2, on: bool, star: bool, name: &str, about: &str, enabled: bool) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, r) = hit(ui, size, &format!("{name}. {about}"), Some(on));
-        ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() && enabled { HOVER } else { LIFT }, Stroke::new(1.0_f32, if on { COPPER } else { LINE }), StrokeKind::Inside);
+        ui.painter().rect(rect, 0.0, if on { CHOSEN } else if r.hovered() && enabled { HOVER } else { LIFT }, Stroke::new(if star { 1.5_f32 } else { 1.0 }, if star { AMBER } else if on { COPPER } else { LINE }), StrokeKind::Inside);
+        if star { draw_star(ui.painter(), rect.right_top() + vec2(-22.0, 19.0), 9.0); }
         let at = Rect::from_min_size(rect.min + vec2(12.0, 9.0), vec2(size.x - 24.0, 18.0));
         let w = line(ui, at, if on { "(*) " } else { "( ) " }, bold_font(SIZE), if on { COPPER } else { DIM });
-        line(ui, Rect::from_min_max(at.min + vec2(w, 0.0), at.max), name, bold_font(SIZE), if enabled { INK } else { DIM });
+        line(ui, Rect::from_min_max(at.min + vec2(w, 0.0), at.max), name, bold_font(SIZE), if star { AMBER } else if enabled { INK } else { DIM });
         line(ui, at.translate(vec2(0.0, 21.0)), about, font(13.0), DIM);
         r.on_hover_text(about)
     }).inner
+}
+
+fn draw_star(p: &eframe::egui::Painter, at: eframe::egui::Pos2, r: f32) {
+    let point = |i: usize, r: f32| { let a = (i as f32 * 36.0 - 90.0).to_radians(); at + vec2(a.cos(), a.sin()) * r };
+    for i in (0..10).step_by(2) {
+        p.add(eframe::egui::Shape::convex_polygon(vec![at, point(i + 9, r * 0.45), point(i, r), point(i + 1, r * 0.45)], AMBER, Stroke::NONE));
+    }
 }
 
 fn side_title(ui: &mut Ui, text: &str) {
