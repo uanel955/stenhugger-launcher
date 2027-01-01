@@ -6,6 +6,7 @@ pub mod content;
 pub mod engine;
 pub mod files;
 pub mod folders;
+pub mod forge;
 pub mod install;
 pub mod launch;
 pub mod modrinth;

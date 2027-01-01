@@ -15,6 +15,7 @@ use stenhugger::engine::{home, Engine, Instance, Overview, Phase, Status, Tuning
 use stenhugger::files::{write_file, Res, VERSION};
 use stenhugger::launch::Level;
 use stenhugger::modrinth;
+use stenhugger::version::Loader;
 use stenhugger::startmenu::{self, Place};
 use stenhugger::update::Release;
 use stenhugger::optimize::{Change, Kind, gb, recommend_memory, Plan, PROFILES};
@@ -58,7 +59,7 @@ const TYPING: Duration = Duration::from_millis(350);
 
 #[derive(Default)]
 pub struct Finder {
-    pub query: String, pub shelf: Shelf, pub hits: Vec<Hit>, pub installed: HashSet<String>, pub busy: bool, pub preparing: Option<String>,
+    pub query: String, pub shelf: Shelf, pub client: bool, pub hits: Vec<Hit>, pub installed: HashSet<String>, pub busy: bool, pub preparing: Option<String>,
     /// Antallet på Modrinth, og om det gælder en søgning eller hele hylden.
     total: Option<(u64, bool)>, more: bool, seq: u32, typed: Option<Instant>, focus: bool, error: String,
 }
@@ -108,7 +109,7 @@ pub struct App {
     pub mods: Option<Vec<Mod>>,
     pub snaps: Option<Vec<Summary>>,
     pub planning: Planning,
-    pub fabric_versions: Option<HashSet<String>>,
+    pub fabric_versions: Option<HashSet<String>>, pub forge_versions: Option<HashSet<String>>,
     pub updates: Updates,
     pub upgrade: Upgrade,
     /// Launcheren ligger ikke i Start-menuen endnu.
@@ -144,7 +145,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, forge_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             auto_upgrade: false,
@@ -188,6 +189,7 @@ impl App {
 
     fn load_versions(&mut self) {
         self.job(|e| e.fabric_versions(), |a, r| if let Ok(v) = r { a.fabric_versions = Some(v); });
+        self.job(|e| e.forge_versions(), |a, r| if let Ok(v) = r { a.forge_versions = Some(v); });
         self.job(|e| e.versions(), |a, r| match r {
             Ok(v) => { a.versions = v; a.versions_error.clear(); if a.welcome.mc.is_empty() { a.welcome.mc = a.newest(); } }
             Err(e) => a.versions_error = format!("Versionslisten kunne ikke hentes. {e}"),
@@ -475,7 +477,7 @@ impl App {
                 let bar = hw.as_ref().map(|h| meter(i.memory_mb as f64 / h.ram_mb.max(1) as f64, 16) + " ").unwrap_or_default();
                 for (k, v) in [
                     ("Minecraft", i.mc.clone()),
-                    ("Loader", if i.fabric() { format!("Fabric {}", i.loader_version.as_deref().unwrap_or("")) } else { "ingen".into() }),
+                    ("Loader", if i.kind() != Loader::None { format!("{} {}", i.kind().name(), i.loader_version.as_deref().unwrap_or("").split('-').next().unwrap_or("")) } else { "ingen".into() }),
                     ("Mods", f.map_or("...".into(), more)),
                     ("Java", f.map_or("...".into(), |o| o.java.clone())),
                     ("Hukommelse", format!("{bar}op til {}", gb(i.memory_mb))),
@@ -538,7 +540,7 @@ impl App {
         self.undo_line(ui, idle);
         self.updates_list(ui, i, idle);
         let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
-        if !i.fabric() { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under Find mods, så skifter den til Fabric."); }
+        if i.kind() == Loader::None { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under Find mods, så skifter den til Fabric."); }
         else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller vælg et preset under Presets."); }
         ui.spacing_mut().item_spacing.y = 0.0;
         for m in &mods {
@@ -706,9 +708,9 @@ impl App {
     /// `more` henter næste side; ellers begynder søgningen forfra.
     pub fn search(&mut self, more: bool) {
         let (Some(id), Some(f)) = (self.selected.clone(), &mut self.finder) else { return };
-        let shelf = f.shelf;
+        let (shelf, client) = (f.shelf, f.client);
         let (seq, query, offset, searched) = f.begin(more);
-        self.job(move |e| e.find(&id, &query, shelf, offset), move |a, r| {
+        self.job(move |e| e.find(&id, &query, shelf, client, offset), move |a, r| {
             // Et svar på en søgning, der siden er ændret, bruges ikke.
             if let Some(f) = a.finder.as_mut().filter(|f| f.seq == seq) { f.answer(r, offset, searched); }
         });
@@ -739,17 +741,24 @@ impl App {
                 let look = if s == f.shelf { Look::Accent } else { Look::Plain };
                 if button(ui, s.name(), look, true).clicked() && s != f.shelf { f.shelf = s; f.hits.clear(); f.total = None; again = true; }
             }
+            if f.shelf == Shelf::Mods {
+                ui.add_space(16.0);
+                for (client, name, about) in [(false, "Alle", "Alle mods, der virker i spillet"), (true, "Kun klient", "Kører kun hos dig. Serveren skal ikke have dem")] {
+                    if button(ui, name, if client == f.client { Look::Accent } else { Look::Plain }, true).on_hover_text(about).clicked() && client != f.client { f.client = client; f.hits.clear(); f.total = None; again = true; }
+                }
+            }
         });
-        let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(f32::INFINITY).hint_text(format!("Søg efter {} til Minecraft {}", f.shelf.name().to_lowercase(), i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
+        let what = if f.shelf == Shelf::Mods && f.client { "klient-mods".into() } else { f.shelf.name().to_lowercase() };
+        let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(f32::INFINITY).hint_text(format!("Søg efter {what} til Minecraft {}", i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
         if std::mem::take(&mut f.focus) { r.request_focus(); }
         again |= f.typing(ui, &r);
         if !f.error.is_empty() { ui.add(Label::new(RichText::new(f.error.as_str()).color(RED)).wrap()); }
         match f.total {
             _ if f.busy && f.hits.is_empty() => hint(ui, "Søger..."),
-            Some((0, _)) => hint(ui, &format!("Ingen {} passer til søgningen og Minecraft {}.", f.shelf.name().to_lowercase(), i.mc)),
+            Some((0, _)) => hint(ui, &format!("Ingen {what} passer til søgningen og Minecraft {}.", i.mc)),
             Some((1, true)) => hint(ui, "1 resultat."),
-            Some((n, true)) => hint(ui, &format!("{} {} passer til søgningen.", count(n), f.shelf.name().to_lowercase())),
-            Some((n, false)) => hint(ui, &format!("{} {} at vælge imellem til Minecraft {}. De mest hentede står øverst.", count(n), f.shelf.name().to_lowercase(), i.mc)),
+            Some((n, true)) => hint(ui, &format!("{} {what} passer til søgningen.", count(n))),
+            Some((n, false)) => hint(ui, &format!("{} {what} at vælge imellem til Minecraft {}. De mest hentede står øverst.", count(n), i.mc)),
             None => {}
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -771,6 +780,7 @@ impl App {
     }
 
     fn perf_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        if i.kind() == Loader::Forge { hint(ui, "Presets er lavet til Fabric. Til denne instans finder du selv mods under Mods."); return self.memory(ui, i, idle); }
         let open = match &self.planning { Planning::Loading(p) => Some(p.clone()), Planning::Ready { plan, .. } => Some(plan.profile.clone()), Planning::None => None };
         let active = i.profile.as_deref().filter(|_| preset(i).is_some());
         let shown = open.as_deref().or(active);
@@ -1217,7 +1227,7 @@ fn count(n: u64) -> String {
     if n >= 1000 { format!("{}.{:03}", n / 1000, n % 1000) } else { n.to_string() }
 }
 
-fn describe(i: &Instance) -> String { format!("{}{}", i.mc, if i.fabric() { " med Fabric" } else { "" }) }
+fn describe(i: &Instance) -> String { format!("{}{}", i.mc, match i.kind() { Loader::None => String::new(), l => format!(" med {}", l.name()) }) }
 
 /// En række med streg over. Indholdet lægges i en vandret opstilling oven på rækken.
 fn row(ui: &mut Ui, height: f32, f: impl FnOnce(&mut Ui, Rect)) {

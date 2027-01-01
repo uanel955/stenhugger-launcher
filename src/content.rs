@@ -21,8 +21,11 @@ fn read_mod(file: &Path) -> Option<(String, String, String)> {
     if let Some((a, b, hit)) = cache.lock().unwrap().get(file) { if (*a, *b) == key { return hit.clone(); } }
     let info = (|| {
         let mut z = zip::ZipArchive::new(fs::File::open(file).ok()?).ok()?;
-        let mut text = String::new();
-        z.by_name("fabric.mod.json").ok()?.read_to_string(&mut text).ok()?;
+        let mut read = |name: &str| { let mut t = vec![]; z.by_name(name).ok()?.read_to_end(&mut t).ok()?; Some(String::from_utf8_lossy(&t).into_owned()) };
+        let Some(text) = read("fabric.mod.json") else {
+            if let Some(t) = read("META-INF/mods.toml") { return forge_mod(&t, &read("META-INF/MANIFEST.MF").unwrap_or_default()); }
+            return old_forge_mod(&read("mcmod.info")?);
+        };
         // Nogle mods har rå linjeskift inde i tekststrenge.
         let j: Value = serde_json::from_str(&text.replace(|c: char| c < ' ', " ")).ok()?;
         let s = |k: &str| j[k].as_str().unwrap_or("").to_string();
@@ -30,6 +33,24 @@ fn read_mod(file: &Path) -> Option<(String, String, String)> {
     })();
     cache.lock().unwrap().insert(file.into(), (key.0, key.1, info.clone()));
     info
+}
+
+/// Navnet på en Forge-mod. Kun de første linjer om modden læses, så en hel TOML-læser er ikke nødvendig.
+pub fn forge_mod(toml: &str, manifest: &str) -> Option<(String, String, String)> {
+    let part = toml.split_once("[[mods]]")?.1;
+    let part = part.split("\n[[").next().unwrap_or(part);
+    let get = |k: &str| regex::Regex::new(&format!(r#"(?m)^\s*{k}\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')"#)).unwrap().captures(part).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).unwrap_or_default();
+    let mut version = get("version");
+    if version.contains("${") { version = manifest.lines().find_map(|l| l.strip_prefix("Implementation-Version:")).unwrap_or("").trim().into(); }
+    Some((get("modId"), get("displayName"), version))
+}
+
+/// Forge til og med 1.12.
+fn old_forge_mod(text: &str) -> Option<(String, String, String)> {
+    let j: Value = serde_json::from_str(&text.replace(|c: char| c < ' ', " ")).ok()?;
+    let m = if j.is_array() { &j[0] } else { &j["modList"][0] };
+    let s = |k: &str| Some(m[k].as_str().unwrap_or("")).filter(|v| !v.contains("${")).unwrap_or("").to_string();
+    Some((s("modid"), s("name"), s("version")))
 }
 
 fn is_mod(name: &str) -> bool { let n = name.to_lowercase(); n.ends_with(".jar") || n.ends_with(".jar.disabled") }

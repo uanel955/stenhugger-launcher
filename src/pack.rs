@@ -1,13 +1,14 @@
 use crate::backup::walk;
 use crate::files::*;
 use crate::modrinth;
+use crate::version::Loader;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 
 /// Eksporterer som .mrpack, der kan åbnes i bl.a. Prism Launcher og Modrinth App. Giver (hentes, i pakken).
-pub fn export(name: &str, mc: &str, loader: Option<&str>, game_dir: &Path, dest: &Path, worlds: bool, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<(usize, usize)> {
+pub fn export(name: &str, mc: &str, loader: Option<(Loader, &str)>, game_dir: &Path, dest: &Path, worlds: bool, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<(usize, usize)> {
     // servers.dat udelades: den viser, hvor du spiller.
     let mut roots = vec!["mods", "config", "defaultconfigs", "resourcepacks", "shaderpacks", "options.txt"];
     if worlds { roots.push("saves"); }
@@ -29,7 +30,7 @@ pub fn export(name: &str, mc: &str, loader: Option<&str>, game_dir: &Path, dest:
         }
     }
     let mut deps = json!({ "minecraft": mc });
-    if let Some(l) = loader { deps["fabric-loader"] = l.into(); }
+    if let Some((l, v)) = loader { if l == Loader::Forge { deps["forge"] = v.split('-').next().unwrap_or(v).into(); } else { deps["fabric-loader"] = v.into(); } }
     let index = json!({ "formatVersion": 1, "game": "minecraft", "versionId": "1.0.0", "name": name, "files": files, "dependencies": deps });
 
     let tmp = beside(dest, "part");

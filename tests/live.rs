@@ -41,10 +41,10 @@ fn henter_og_starter_spillet() {
     let game = root.join("instances").join(stenhugger::folders::name_for("Ærø & co, #1 (2)!")); // den slags navne skal Java kunne finde
     let loader = inst.fabric_loader("1.21.11").unwrap();
     let t = Instant::now();
-    let prep = inst.prepare(PrepOptions { mc: "1.21.11", loader: Some(&loader), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: false, status: &|_, _, _| {} }).unwrap();
+    let prep = inst.prepare(PrepOptions { mc: "1.21.11", loader: Some((Loader::Fabric, &loader)), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: false, status: &|_, _, _| {} }).unwrap();
     println!("hentet på {:?}", t.elapsed());
     let t = Instant::now();
-    inst.prepare(PrepOptions { mc: "1.21.11", loader: Some(&loader), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: true, status: &|_, _, _| {} }).unwrap();
+    inst.prepare(PrepOptions { mc: "1.21.11", loader: Some((Loader::Fabric, &loader)), own_java: None, game_dir: &game, cancel: &Cancel::new(), full: true, status: &|_, _, _| {} }).unwrap();
     println!("fuldt tjek på {:?}", t.elapsed());
     let tester = auth::Account { name: "Demo".into(), uuid: "0".repeat(32), access_token: "ingen-konto".into(), ..Default::default() };
     let mut args = launch::arguments(&prep, &launch::LaunchOptions { game_dir: &game, account: Some(&tester), memory_mb: 2048, extra_jvm: "" }).unwrap();
@@ -58,6 +58,66 @@ fn henter_og_starter_spillet() {
     let log = lines.lock().unwrap().join("\n");
     println!("{}", log.chars().take(3000).collect::<String>());
     assert!(log.contains("Loading Minecraft 1.21.11 with Fabric Loader"), "spillet kom ikke i gang");
+}
+
+/// Forge fra hver af de tre tidsaldre: det gamle format, modulerne og den nyeste opbygning. Så langt ind i starten, som en maskine uden grafikkort kan nå.
+#[test]
+#[ignore]
+fn forge_installerer_og_starter() {
+    let root = dir("forge Ærø");
+    let inst = Installer::new(root.clone(), None);
+    std::thread::scope(|s| for mc in ["1.8.9", "1.20.1", "1.21.11"] {
+        let (inst, root) = (&inst, &root);
+        s.spawn(move || {
+            let v = inst.forge_loader(mc).unwrap();
+            let game = root.join("instances").join(mc);
+            let go_on = Cancel::new();
+            let o = || PrepOptions { mc, loader: Some((Loader::Forge, &v)), own_java: None, game_dir: &game, cancel: &go_on, full: false, status: &|_, _, _| {} };
+            let t = Instant::now();
+            inst.prepare(o()).unwrap();
+            let first = t.elapsed();
+            let prep = inst.prepare(o()).unwrap(); // anden gang er alt på plads
+            println!("{mc} med Forge {v}: {first:?}, så {:?}", t.elapsed() - first);
+            assert!(!root.join("launcher_profiles.json").exists());
+            let tester = auth::Account { name: "Demo".into(), uuid: "0".repeat(32), access_token: "ingen-konto".into(), ..Default::default() };
+            let mut args = launch::arguments(&prep, &launch::LaunchOptions { game_dir: &game, account: Some(&tester), memory_mb: 2048, extra_jvm: "" }).unwrap();
+            args.push("--demo".into());
+            let lines = Arc::new(Mutex::new(vec![]));
+            let to = lines.clone();
+            let mut child = launch::spawn(&prep.java, &args, &game, "ingen-konto".into(), Arc::new(move |l| to.lock().unwrap().push(l.text))).unwrap();
+            let end = Instant::now() + Duration::from_secs(150);
+            let there = |l: &String| l.contains("Backend library") || l.contains("LWJGL Version");
+            while Instant::now() < end && child.try_wait().unwrap().is_none() && !lines.lock().unwrap().iter().any(there) { std::thread::sleep(Duration::from_millis(200)); }
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = child.kill();
+            let log = lines.lock().unwrap().clone();
+            println!("--- {mc}\n{}", log.iter().rev().take(25).rev().map(|l| l.chars().take(220).collect::<String>()).collect::<Vec<_>>().join("\n"));
+            assert!(log.iter().any(there) && log.iter().any(|l| l.to_lowercase().contains("forge")), "{mc} kom ikke i gang");
+        });
+    });
+}
+
+/// Mods til Forge findes, hentes og genkendes, og Fabric bliver ikke blandet ind i det.
+#[test]
+#[ignore]
+fn forge_mods_og_klientfilter() {
+    let e = Engine::new(dir("forgemods"), Box::new(|| {})).unwrap();
+    let i = e.create_instance(&Input { name: "F".into(), mc: "1.20.1".into(), loader: Loader::Forge, ..Default::default() }).unwrap();
+    let (all, total) = e.find(&i.id, "", Shelf::Mods, false, 0).unwrap();
+    let (client, some) = e.find(&i.id, "", Shelf::Mods, true, 0).unwrap();
+    println!("{total} mods, {some} kun klient; først {} og {}", all[0].title, client[0].title);
+    assert!(some > 20 && some < total);
+    let hit = e.find(&i.id, "jei", Shelf::Mods, false, 0).unwrap().0.into_iter().find(|h| h.title.contains("Just Enough Items")).unwrap();
+    let (plan, basis) = e.prepare_add(&i.id, &hit, Shelf::Mods).unwrap();
+    assert!(!plan.fabric);
+    e.add_found(&i.id, &plan, &basis).unwrap();
+    let mods = e.mods(&i.id);
+    println!("{mods:?}");
+    assert!(mods.iter().any(|m| m.id == "jei" && !m.version.is_empty()) && e.instance(&i.id).unwrap().kind() == Loader::Forge);
+    assert!(e.check_updates(&i.id).unwrap().0.updates.is_empty());
+    assert!(e.plan(&i.id, "fps").unwrap_err().contains("Fabric"));
+    let known = e.forge_versions().unwrap();
+    assert!(known.contains("1.8.9") && known.contains("1.20.1") && !known.contains("1.6.4"));
 }
 
 /// Presets til og fra og eksport mod Modrinth.
@@ -129,16 +189,16 @@ fn find_og_opdater() {
     let mc = "1.21.11";
     let i = e.create_instance(&Input { name: "Find".into(), mc: mc.into(), ..Default::default() }).unwrap();
     for s in SHELVES {
-        let (hits, total) = e.find(&i.id, "", s, 0).unwrap();
+        let (hits, total) = e.find(&i.id, "", s, false, 0).unwrap();
         println!("{s:?}: {total}, først {} ({} hentet)", hits[0].title, hits[0].downloads);
         assert!(hits.len() == 20 && total > 20);
     }
-    let (next, _) = e.find(&i.id, "", Shelf::Mods, 20).unwrap();
-    assert!(!e.find(&i.id, "", Shelf::Mods, 0).unwrap().0.iter().any(|h| h.project == next[0].project));
-    assert_eq!(e.find(&i.id, "qqzzxxyyqq", Shelf::Mods, 0).unwrap().1, 0);
+    let (next, _) = e.find(&i.id, "", Shelf::Mods, false, 20).unwrap();
+    assert!(!e.find(&i.id, "", Shelf::Mods, false, 0).unwrap().0.iter().any(|h| h.project == next[0].project));
+    assert_eq!(e.find(&i.id, "qqzzxxyyqq", Shelf::Mods, false, 0).unwrap().1, 0);
 
     // En mod trækker sine krav med sig og skifter instansen til Fabric.
-    let hit = |q: &str, title: &str, s| e.find(&i.id, q, s, 0).unwrap().0.into_iter().find(|h| h.title.contains(title)).unwrap();
+    let hit = |q: &str, title: &str, s| e.find(&i.id, q, s, false, 0).unwrap().0.into_iter().find(|h| h.title.contains(title)).unwrap();
     let zoom = hit("zoomify", "Zoomify", Shelf::Mods);
     let (plan, basis) = e.prepare_add(&i.id, &zoom, Shelf::Mods).unwrap();
     println!("{:?} {:?}", plan.items, plan.notes);
@@ -153,7 +213,7 @@ fn find_og_opdater() {
 
     // Shader og ressourcepakke lander i hver sin mappe.
     for (s, folder) in [(Shelf::Shaders, "shaderpacks"), (Shelf::Packs, "resourcepacks")] {
-        let h = e.find(&i.id, "", s, 0).unwrap().0.remove(0);
+        let h = e.find(&i.id, "", s, false, 0).unwrap().0.remove(0);
         let (plan, basis) = e.prepare_add(&i.id, &h, s).unwrap();
         println!("{} {:?}", h.title, plan.notes);
         e.add_found(&i.id, &plan, &basis).unwrap();

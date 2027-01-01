@@ -4,6 +4,7 @@ use crate::content::list_mods;
 use crate::files::*;
 use crate::modrinth;
 use crate::optimize::{install_picks, installed_projects, resolve_mods, step_for, Have, Pick, Step};
+use crate::version::Loader;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,7 +19,7 @@ impl Shelf {
     fn dir(self) -> &'static str { match self { Shelf::Mods => "mods", Shelf::Shaders => "shaderpacks", Shelf::Packs => "resourcepacks" } }
     fn kind(self) -> &'static str { match self { Shelf::Mods => "mod", Shelf::Shaders => "shader", Shelf::Packs => "resourcepack" } }
 }
-fn loader_of(dir: &str) -> &'static str { match dir { "shaderpacks" => "iris", "resourcepacks" => "minecraft", _ => "fabric" } }
+fn loader_of(dir: &str, loader: Loader) -> &'static str { match dir { "shaderpacks" => "iris", "resourcepacks" => "minecraft", _ => loader.for_mods() } }
 
 fn text(v: &Value) -> String { v.as_str().unwrap_or("").replace(|c: char| c.is_control(), " ").trim().to_string() }
 fn id(v: &Value) -> &str { v["id"].as_str().unwrap_or("") }
@@ -30,11 +31,13 @@ pub struct Hit { pub project: String, pub title: String, pub author: String, pub
 pub const PAGE: usize = 20;
 
 /// Én side søgeresultater, der passer til instansens Minecraft-version, og hvor mange der er i alt.
-pub fn search(query: &str, mc: &str, shelf: Shelf, offset: usize) -> Res<(Vec<Hit>, u64)> {
+/// `client` giver kun mods, der udelukkende kører hos spilleren.
+pub fn search(query: &str, mc: &str, loader: Loader, shelf: Shelf, client: bool, offset: usize) -> Res<(Vec<Hit>, u64)> {
     let mut facets = vec![json!([format!("project_type:{}", shelf.kind())]), json!([format!("versions:{mc}")])];
-    if shelf != Shelf::Packs { facets.push(json!([format!("categories:{}", loader_of(shelf.dir()))])); }
+    if shelf != Shelf::Packs { facets.push(json!([format!("categories:{}", loader_of(shelf.dir(), loader))])); }
     // Mods, der kun virker på en server, gør intet her.
     if shelf == Shelf::Mods { facets.push(json!(["client_side:required", "client_side:optional"])); }
+    if shelf == Shelf::Mods && client { facets.push(json!(["server_side:unsupported"])); }
     let r = modrinth::search(query.trim(), &json!(facets), offset, PAGE)?;
     let hits = r["hits"].as_array().into_iter().flatten().map(|h| Hit {
         project: text(&h["project_id"]), title: text(&h["title"]), author: text(&h["author"]), about: text(&h["description"]), downloads: h["downloads"].as_u64().unwrap_or(0),
@@ -54,15 +57,16 @@ pub struct Item { pub project: String, pub title: String, pub what: String }
 pub struct Adding { pub title: String, pub items: Vec<Item>, pub notes: Vec<String>, pub fabric: bool, picks: Vec<Pick> }
 
 /// Alt, der sker, hvis `hit` bliver tilføjet, også det den trækker med sig.
-pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, fabric: bool, game_dir: &Path) -> Res<Adding> {
-    let v = modrinth::best_version(&hit.project, mc, loader_of(shelf.dir()))?.ok_or(format!("{} findes ikke til Minecraft {mc}", hit.title))?;
+pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, loader: Loader, game_dir: &Path) -> Res<Adding> {
+    let v = modrinth::best_version(&hit.project, mc, loader_of(shelf.dir(), loader))?.ok_or(format!("{} findes ikke til Minecraft {mc}", hit.title))?;
     let have = installed_projects(game_dir)?;
     let mut notes = vec![];
     match v["version_type"].as_str() { Some(k) if k != "release" => notes.push(format!("Kun udgivet som {k} til {mc}, så den kan have fejl.")), _ => {} }
     if hit.downloads < 1000 { notes.push(format!("Kun hentet {} gange. Tilføj den kun, hvis du stoler på {}.", hit.downloads, if hit.author.is_empty() { "udgiveren" } else { &hit.author })); }
-    if shelf == Shelf::Shaders && !list_mods(game_dir).iter().any(|m| m.enabled && m.id == "iris") { notes.push("Shaders virker først, når modden Iris også er tilføjet.".into()); }
+    let needed = if loader == Loader::Forge { "Oculus" } else { "Iris" };
+    if shelf == Shelf::Shaders && !list_mods(game_dir).iter().any(|m| m.enabled && ["iris", "oculus"].contains(&m.id.as_str())) { notes.push(format!("Shaders virker først, når modden {needed} også er tilføjet.")); }
 
-    let picks = resolve_mods(vec![Pick { version: v, by: hit.title.clone(), dir: shelf.dir(), pinned: false }], mc)?;
+    let picks = resolve_mods(vec![Pick { version: v, by: hit.title.clone(), dir: shelf.dir(), pinned: false }], mc, loader.for_mods())?;
     let mut items = vec![];
     for p in &picks {
         let project = p.version["project_id"].as_str().unwrap_or("");
@@ -77,7 +81,7 @@ pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, fabric: bool, game_dir: &Path)
     }
     if items.is_empty() { return Err(format!("{} er allerede tilføjet", hit.title)); }
     for (a, b) in clashes(&picks, &have) { notes.push(format!("{} passer ifølge udgiveren ikke sammen med {}.", title_of(&a, hit, game_dir, &have)?, title_of(&b, hit, game_dir, &have)?)); }
-    let fabric = !fabric && picks.iter().any(|p| p.dir == "mods");
+    let fabric = loader == Loader::None && picks.iter().any(|p| p.dir == "mods");
     Ok(Adding { title: hit.title.clone(), items, notes, fabric, picks })
 }
 
@@ -125,14 +129,14 @@ pub struct Update { pub project: String, pub name: String, pub from: String, pub
 pub struct Check { pub updates: Vec<Update>, pub missing: Vec<String>, pub unknown: Vec<String> }
 
 /// Leder efter nyere udgaver af det, der er slået til. Ændrer ingenting.
-pub fn check(mc: &str, game_dir: &Path) -> Res<Check> {
+pub fn check(mc: &str, loader: Loader, game_dir: &Path) -> Res<Check> {
     let have: Vec<(String, Have)> = installed_projects(game_dir)?.into_iter().filter(|(_, h)| h.enabled).collect();
     let mods = list_mods(game_dir);
     let name = |h: &Have| mods.iter().find(|m| h.dir == "mods" && m.file == h.file).map_or(h.file.clone(), |m| m.name.clone());
     let out: Mutex<Check> = Mutex::default();
     pool(&have, 8, &|| {}, |(project, h)| {
         let fits = h.version["game_versions"].as_array().is_some_and(|l| l.iter().any(|v| v == mc));
-        let best = modrinth::best_version(project, mc, loader_of(h.dir))?;
+        let best = modrinth::best_version(project, mc, loader_of(h.dir, loader))?;
         let mut o = out.lock().unwrap();
         match best {
             None => if !fits { o.missing.push(name(h)); },
@@ -173,12 +177,12 @@ pub fn keep_pins(have: &HashMap<String, Value>, updates: &mut Vec<Update>) {
 }
 
 /// Skifter de valgte ud. Kalderen har allerede taget en sikkerhedskopi.
-pub fn update(chosen: &[Update], mc: &str, game_dir: &Path, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
+pub fn update(chosen: &[Update], mc: &str, loader: Loader, game_dir: &Path, progress: &(dyn Fn(u64, u64) + Sync)) -> Res<()> {
     let have = installed_projects(game_dir)?;
     if chosen.iter().any(|u| have.get(&u.project).is_none_or(|h| !h.enabled || id(&h.version) != u.old)) { return Err("Dine mods er ændret siden tjekket. Søg efter opdateringer igen.".into()); }
     let mut ok = chosen.to_vec();
     keep_pins(&have.iter().filter(|(_, h)| h.enabled).map(|(p, h)| (p.clone(), h.version.clone())).collect(), &mut ok);
     if let Some(u) = chosen.iter().find(|u| !ok.iter().any(|o| o.project == u.project)) { return Err(format!("{} kan kun opdateres sammen med de mods, der bruger den. Vælg dem alle.", u.name)); }
     let picks = ok.into_iter().map(|u| Pick { version: u.version, by: u.name, dir: u.dir, pinned: true }).collect();
-    install_picks(game_dir, &resolve_mods(picks, mc)?, progress)
+    install_picks(game_dir, &resolve_mods(picks, mc, loader.for_mods())?, progress)
 }

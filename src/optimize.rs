@@ -216,7 +216,7 @@ pub fn install_picks(game_dir: &Path, resolved: &[Pick], progress: &(dyn Fn(u64,
 }
 
 /// Finder de præcise versioner, også af mods som de valgte kræver.
-pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
+pub fn resolve_mods(picked: Vec<Pick>, mc: &str, loader: &str) -> Res<Vec<Pick>> {
     let id = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     let mut out: Vec<(String, Pick)> = vec![];
     let mut pins: HashMap<String, (String, String)> = HashMap::new();
@@ -236,7 +236,7 @@ pub fn resolve_mods(picked: Vec<Pick>, mc: &str) -> Res<Vec<Pick>> {
                 pins.insert(p.into(), (vid.into(), item.by.clone()));
                 queue.push_back(Pick { version: modrinth::version(vid)?, by: item.by.clone(), dir: "mods", pinned: true });
             } else if !out.iter().any(|o| o.0 == p) {
-                let v = modrinth::best_version(p, mc, "fabric")?.ok_or(format!("{} kræver en mod, der ikke findes til Minecraft {mc}", item.by))?;
+                let v = modrinth::best_version(p, mc, loader)?.ok_or(format!("{} kræver en mod, der ikke findes til Minecraft {mc}", item.by))?;
                 queue.push_back(Pick { version: v, by: item.by.clone(), dir: "mods", pinned: false });
             }
         }
@@ -271,7 +271,7 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
     let mods: Vec<Pick> = picked.iter().filter(|c| c.kind == Kind::Mod).map(|c| Pick { version: c.version.clone(), by: c.title.clone(), dir: if info(&c.id).is_some_and(|m| m.shader) { "shaderpacks" } else { "mods" }, pinned: false }).collect();
     if mods.iter().any(|m| m.dir == "mods") && !fabric && !picked.iter().any(|c| c.kind == Kind::Loader) { return Err("Mods kræver, at du også vælger \"Skift til Fabric\"".into()); }
 
-    install_picks(game_dir, &resolve_mods(mods, mc)?, progress)?;
+    install_picks(game_dir, &resolve_mods(mods, mc, "fabric")?, progress)?;
     // Tællerne og fullbright skal kunne ses fra første start. Egne indstillinger bliver ikke overskrevet.
     let has = |id: &str| ids.iter().any(|i| i == id);
     first_look(game_dir, has("evergreenhud"), has("gamma-utils"))?;

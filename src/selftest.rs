@@ -15,7 +15,7 @@ pub fn prepare_home() {
     let home = std::env::temp_dir().join(format!("stenhugger-selvtest-{}", new_id()));
     std::env::set_var("STENHUGGER_HOME", &home);
     let e = Engine::new(home.clone(), Box::new(|| {})).unwrap();
-    let make = |name: &str, mc: &str, fabric, mb| e.create_instance(&Input { name: name.into(), mc: mc.into(), fabric, memory_mb: mb, ..Default::default() }).unwrap().id;
+    let make = |name: &str, mc: &str, fabric: bool, mb| e.create_instance(&Input { name: name.into(), mc: mc.into(), loader: if fabric { stenhugger::version::Loader::Fabric } else { stenhugger::version::Loader::None }, memory_mb: mb, ..Default::default() }).unwrap().id;
     make("Gammel PvP", "1.8.9", false, 2048);
     make("Et meget langt navn der ikke kan være her", "26.4.1", true, 2048);
     let a = make("Overlevelse", "1.21.11", true, 4096);
@@ -40,6 +40,8 @@ pub fn prepare_home() {
     let mut list = stenhugger::files::read_json(&home.join("instances.json")).unwrap();
     list[0]["favorite"] = true.into();
     list[1]["favorite"] = true.into();
+    list[0]["loader"] = "forge".into();
+    list[0]["loaderVersion"] = "11.15.1.2318-1.8.9".into();
     list[2]["lastPlayed"] = now_ms().into();
     list[2]["loaderVersion"] = "0.18.4".into();
     list[2]["profile"] = "fps".into();
@@ -95,7 +97,8 @@ impl Script {
             }), now()),
             ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-find-info", None, Box::new(|a| click(a, [362.0, 237.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_none())),
-            ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-find-klient", None, Box::new(|a| { a.finder.as_mut().unwrap().client = true; a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().client = false; a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-tilfoej", Some([1024.0, 740.0]), Box::new(|a| { let f = a.finder.as_ref().unwrap(); let h = f.hits.iter().find(|h| h.title.contains("Zoomify")).unwrap_or(&f.hits[0]).clone(); a.ask_add(h); }), Box::new(|a| a.dialog.is_some())),
             ("3-ydelse", None, Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
@@ -123,7 +126,7 @@ impl Script {
             ("8-version", None, Box::new(|a| a.welcome.stage = Stage::Version), Box::new(|a| !a.versions.is_empty() && !a.welcome.mc.is_empty())),
             ("8-version-aaben", None, Box::new(|a| click(a, [560.0, 322.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty())),
             ("8-version-lille", Some([820.0, 560.0]), Box::new(|a| a.welcome.snapshots = true), now()),
-            ("8-fabric", Some([1120.0, 740.0]), Box::new(|a| a.welcome.stage = Stage::Loader), Box::new(|a| a.fabric_versions.is_some())),
+            ("8-fabric", Some([1120.0, 740.0]), Box::new(|a| a.welcome.stage = Stage::Loader), Box::new(|a| a.fabric_versions.is_some() && a.forge_versions.is_some())),
             ("8-fabric-gammel", None, Box::new(|a| a.welcome.mc = "1.8.9".into()), Box::new(|a| a.fabric_versions.is_some())),
             ("8-oprettet", Some([1120.0, 740.0]), Box::new(|a| { a.welcome.name = "Mosskoven".into(); a.welcome.mc = "1.21.11".into(); a.create(); }), Box::new(|a| !a.welcome.open && a.facts.is_some())),
             ("8-tom", None, Box::new(|a| { a.cancel_welcome(); a.selected = None; }), now()),

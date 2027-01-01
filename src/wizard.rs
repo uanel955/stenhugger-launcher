@@ -1,4 +1,4 @@
-//! Ny instans, ét spørgsmål ad gangen: navn, version og Fabric. Fylder hele vinduet, til den er færdig eller annulleret.
+//! Ny instans, ét spørgsmål ad gangen: navn, version og mod-loader. Fylder hele vinduet, til den er færdig eller annulleret.
 use super::*;
 use stenhugger::engine::Input;
 use stenhugger::names;
@@ -12,7 +12,7 @@ pub struct Welcome {
     /// Terningen: hvornår den blev kastet, hvor mange gange den er vendt siden, og hvad den viser.
     pub rolled: Option<Instant>, turns: u128, face: u8,
     pub snapshots: bool,
-    pub fabric: bool,
+    pub loader: Loader,
     pub error: String,
     focus: bool,
 }
@@ -20,21 +20,25 @@ pub struct Welcome {
 const ROLL: Duration = Duration::from_millis(700);
 
 impl App {
-    pub fn open_welcome(&mut self) { self.welcome = Welcome { open: true, mc: self.newest(), face: 5, focus: true, fabric: true, ..Default::default() }; }
+    pub fn open_welcome(&mut self) { self.welcome = Welcome { open: true, mc: self.newest(), face: 5, focus: true, loader: Loader::Fabric, ..Default::default() }; }
     pub fn cancel_welcome(&mut self) { self.welcome = Welcome::default(); }
 
-    /// Fabric findes kun fra 1.14. Kendes listen ikke endnu, får man lov at vælge det.
-    fn fabric_ok(&self) -> bool { self.fabric_versions.as_ref().is_none_or(|v| v.contains(&self.welcome.mc)) }
+    /// Om loaderen findes til den valgte version. Kendes listen ikke endnu, får man lov at vælge den.
+    fn offers(&self, l: Loader) -> bool {
+        match l { Loader::None => return true, Loader::Fabric => &self.fabric_versions, Loader::Forge => &self.forge_versions }.as_ref().is_none_or(|v| v.contains(&self.welcome.mc))
+    }
+    /// Den valgte loader, eller den første, der findes til versionen.
+    fn loader(&self) -> Loader { [self.welcome.loader, Loader::Fabric, Loader::Forge].into_iter().find(|l| self.offers(*l)).unwrap_or_default() }
 
     /// Opretter instansen og viser den.
     pub fn create(&mut self) {
         let memory_mb = self.eng.hardware_now().map_or(0, |h| recommend_memory("", h.ram_mb, 0));
-        let fabric = self.welcome.fabric && self.fabric_ok();
-        match self.eng.create_instance(&Input { name: self.welcome.name.clone(), mc: self.welcome.mc.clone(), memory_mb, fabric, ..Default::default() }) {
+        let loader = self.loader();
+        match self.eng.create_instance(&Input { name: self.welcome.name.clone(), mc: self.welcome.mc.clone(), memory_mb, loader, ..Default::default() }) {
             Ok(i) => {
                 self.tab = Tab::Overview;
                 self.select(&i.id);
-                self.notice = if fabric { format!("{} er klar. Du finder mods under Mods og Presets.", i.name) } else { format!("{} er klar.", i.name) };
+                self.notice = match loader { Loader::None => format!("{} er klar.", i.name), Loader::Fabric => format!("{} er klar. Du finder mods under Mods og Presets.", i.name), Loader::Forge => format!("{} er klar. Du finder mods under Mods.", i.name) };
             }
             Err(e) => self.welcome.error = e,
         }
@@ -154,19 +158,19 @@ impl App {
 
     fn loader_page(&mut self, ui: &mut Ui) {
         let all = ui.max_rect();
-        let width = (all.width() - 48.0).min(560.0);
+        let width = (all.width() - 48.0).min(720.0);
         let area = Rect::from_center_size(all.center() - vec2(0.0, 16.0), vec2(width, 150.0));
-        let ok = self.fabric_ok();
+        let chosen = self.loader();
         ui.allocate_new_ui(UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            title(ui, "Med eller uden Fabric?");
-            hint(ui, "Fabric gør, at instansen kan bruge mods. Du vælger dem selv bagefter.");
+            title(ui, "Skal den kunne bruge mods?");
+            hint(ui, "Mods er lavet til enten Fabric eller Forge. Er du i tvivl, så tag Fabric.");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                for (fabric, name, about) in [(true, "Fabric", if ok { "Kan bruge mods og presets." } else { "Findes ikke til denne version." }), (false, "Uden mods", "Helt almindeligt Minecraft.")] {
-                    let on = (self.welcome.fabric && ok) == fabric;
-                    if card(ui, vec2((width - 10.0) / 2.0, 58.0), on, name, about, ok || !fabric).clicked() { self.welcome.fabric = fabric; }
+                for (l, about) in [(Loader::Fabric, "Mods og presets."), (Loader::Forge, "Mods lavet til Forge."), (Loader::None, "Almindeligt Minecraft.")] {
+                    let ok = self.offers(l);
+                    if card(ui, vec2((width - 20.0) / 3.0, 58.0), chosen == l, l.name(), if ok { about } else { "Ikke til denne version." }, ok).clicked() { self.welcome.loader = l; }
                 }
             });
         });

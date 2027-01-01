@@ -4,6 +4,18 @@ use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
+/// Det, der indlæser mods i en instans.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Loader { #[default] None, Fabric, Forge }
+
+impl Loader {
+    pub fn from(id: &str) -> Self { match id { "fabric" => Loader::Fabric, "forge" => Loader::Forge, _ => Loader::None } }
+    pub fn id(self) -> &'static str { match self { Loader::None => "vanilla", Loader::Fabric => "fabric", Loader::Forge => "forge" } }
+    pub fn name(self) -> &'static str { match self { Loader::None => "Uden mods", Loader::Fabric => "Fabric", Loader::Forge => "Forge" } }
+    /// Den, mods hentes til. En instans uden skifter til Fabric, når den får sin første mod.
+    pub fn for_mods(self) -> &'static str { if self == Loader::Forge { "forge" } else { "fabric" } }
+}
+
 pub struct Host { pub name: &'static str, pub arch: &'static str, pub version: String }
 
 pub fn arch() -> &'static str { match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "arm64", a => a } }

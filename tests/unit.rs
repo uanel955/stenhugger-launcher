@@ -211,7 +211,7 @@ fn laeser_den_gamle_udgaves_data() {
 fn klon_mods_og_gendannelse_gennem_motoren() {
     let t = Tmp::new();
     let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
-    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), fabric: true, memory_mb: 2048, ..Default::default() }).unwrap();
+    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::Fabric, memory_mb: 2048, ..Default::default() }).unwrap();
     let jar = t.0.join("min mod.jar");
     make_zip(&jar, "fabric.mod.json", "{\"id\":\"min\",\"name\":\"Min\nmod\",\"version\":\"1\"}".as_bytes());
     e.add_mods(&i.id, &[jar]).unwrap();
@@ -282,7 +282,7 @@ fn hvad_der_sker_med_en_version() {
 fn fjern_flere_mods_og_fortryd() {
     let t = Tmp::new();
     let e = engine::Engine::new(t.0.clone(), Box::new(|| {})).unwrap();
-    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), fabric: true, ..Default::default() }).unwrap();
+    let i = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::Fabric, ..Default::default() }).unwrap();
     let dir = e.game_dir(&i.id);
     for n in ["a.jar", "b.jar", "c.jar.disabled", "d.jar"] { put(&dir, &format!("mods/{n}"), n); }
     put(&dir, "options.txt", "x");
@@ -497,4 +497,33 @@ fn data_bliver_liggende_hvis_den_er_i_brug() {
     assert!(!engine::move_data(&old, &new) && get(&old, "a.txt").is_some() && !new.exists());
     drop(held);
     assert!(engine::move_data(&old, &new));
+}
+
+#[test]
+fn forge_udgaver_og_gammelt_format() {
+    use stenhugger::forge::{old_profile, pick, supported};
+    let promos = json!({ "1.6.4-latest": "9", "1.7.10_pre4-latest": "10", "1.8.9-recommended": "11.15.1.2318", "1.8.9-latest": "11.15.1.2319", "26.4.1-latest": "68.0.4", "1.20.1-latest": "47.4.3" });
+    let all = json!({ "1.8.9": ["1.8.9-11.15.1.23180-1.8.9", "1.8.9-11.15.1.2318-1.8.9"], "26.4.1": ["26.4.1-68.0.4"], "1.20.1": ["1.20.1-47.4.32"] });
+    assert_eq!(pick(&promos, &all, "1.8.9").as_deref(), Some("11.15.1.2318-1.8.9"));
+    assert_eq!(pick(&promos, &all, "26.4.1").as_deref(), Some("68.0.4"));
+    assert_eq!(pick(&promos, &all, "1.20.1"), None); // 47.4.3 er ikke 47.4.32
+    assert_eq!(pick(&promos, &all, "1.14"), None);
+    let mut s: Vec<String> = supported(&promos).into_iter().collect();
+    s.sort();
+    assert_eq!(s, ["1.20.1", "1.8.9", "26.4.1"]);
+    let v = old_profile(&json!({ "id": "x", "libraries": [{ "name": "a:b:1", "url": "http://maven.x/" }, { "name": "jline:jline:2", "clientreq": false }, { "name": "c:d:1", "clientreq": true }] }));
+    assert_eq!(v["libraries"].as_array().unwrap().len(), 2);
+    assert_eq!(v["libraries"][0]["url"], "https://maven.x/");
+}
+
+#[test]
+fn forge_mods_kan_genkendes() {
+    let t = Tmp::new();
+    let toml = "modLoader=\"javafml\"\nversion=\"nej\"\n[[mods]]\n  modId = \"jei\"\nversion=\"${file.jarVersion}\"\ndisplayName='Just Enough Items'\n[[dependencies.jei]]\nmodId=\"forge\"\n";
+    assert_eq!(content::forge_mod(toml, "Manifest-Version: 1.0\r\nImplementation-Version: 15.2\r\n"), Some(("jei".into(), "Just Enough Items".into(), "15.2".into())));
+    fs::create_dir_all(t.0.join("mods")).unwrap();
+    make_zip(&t.0.join("mods").join("ny.jar"), "META-INF/mods.toml", toml.as_bytes());
+    make_zip(&t.0.join("mods").join("gammel.jar"), "mcmod.info", br#"[{"modid":"sba","name":"Skyblock Addons","version":"${version}"}]"#);
+    let l = content::list_mods(&t.0);
+    assert_eq!(l.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.version.as_str())).collect::<Vec<_>>(), [("jei", "Just Enough Items", ""), ("sba", "Skyblock Addons", "")]);
 }

@@ -7,6 +7,7 @@ use crate::install::{Installer, PrepOptions};
 use crate::launch::{launch, LaunchOptions, Line};
 use crate::optimize::{self, gb, Applied, Plan, Target};
 use crate::system::{self, Hardware, Java};
+use crate::version::Loader;
 use crate::{catalog, folders, modrinth, pack, update};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -53,7 +54,8 @@ pub struct Instance {
 }
 
 impl Instance {
-    pub fn fabric(&self) -> bool { self.loader == "fabric" }
+    pub fn fabric(&self) -> bool { self.kind() == Loader::Fabric }
+    pub fn kind(&self) -> Loader { Loader::from(&self.loader) }
     pub fn folder(&self) -> &str { self.folder.as_deref().filter(|f| folders::valid(f)).unwrap_or(&self.id) }
     pub fn used(&self) -> i64 { self.last_played.unwrap_or(self.created) }
     /// Det, en sikkerhedskopi husker om selve instansen (navnet er ikke en del af opsætningen).
@@ -73,7 +75,7 @@ impl Instance {
 
 /// Det, en instans oprettes med. Version og loader ligger fast bagefter.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Input { pub name: String, pub mc: String, pub fabric: bool, pub memory_mb: u64, pub jvm: String, pub java: String }
+pub struct Input { pub name: String, pub mc: String, pub loader: Loader, pub memory_mb: u64, pub jvm: String, pub java: String }
 
 /// Det, man kan rette bagefter, ud over navnet.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -301,7 +303,7 @@ impl Engine {
         let name = clean_name(&i.name)?;
         if i.mc.is_empty() || i.mc.contains("..") || !i.mc.chars().all(|c| c.is_ascii_alphanumeric() || "_.- ".contains(c)) { return Err("Vælg en Minecraft-version".into()); }
         let t = self.clean_tuning(&Tuning { memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() });
-        Ok(Instance { id: new_id(), name, mc: i.mc.clone(), loader: if i.fabric { "fabric" } else { "vanilla" }.into(), memory_mb: t.memory_mb, jvm: t.jvm, java: t.java, created: now_ms(), ..Default::default() })
+        Ok(Instance { id: new_id(), name, mc: i.mc.clone(), loader: i.loader.id().into(), memory_mb: t.memory_mb, jvm: t.jvm, java: t.java, created: now_ms(), ..Default::default() })
     }
 
     fn add(&self, inst: Instance) -> Res<Instance> { let mut s = self.state(); s.instances.push(inst.clone()); self.save(&s)?; Ok(inst) }
@@ -316,6 +318,8 @@ impl Engine {
     pub fn fabric_versions(&self) -> Res<HashSet<String>> {
         Ok(get_json("https://meta.fabricmc.net/v2/versions/game").map_err(String::from)?.as_array().into_iter().flatten().filter_map(|v| Some(v["version"].as_str()?.to_string())).collect())
     }
+
+    pub fn forge_versions(&self) -> Res<HashSet<String>> { crate::forge::versions() }
 
     pub fn create_instance(&self, i: &Input) -> Res<Instance> {
         let mut inst = self.fresh(i)?;
@@ -377,7 +381,7 @@ impl Engine {
         self.exclusive(id, "Eksporterer", |inst| {
             let loader = self.loader(&inst)?;
             let step = self.step(id, Phase::Working, true);
-            let (linked, bundled) = pack::export(&inst.name, &inst.mc, loader.as_deref(), &self.game_dir(id), dest, worlds, &|d, t| step("Eksporterer", d, t))?;
+            let (linked, bundled) = pack::export(&inst.name, &inst.mc, loader.as_ref().map(|(l, v)| (*l, v.as_str())), &self.game_dir(id), dest, worlds, &|d, t| step("Eksporterer", d, t))?;
             Ok(format!("{} er gemt. {linked} filer hentes fra Modrinth, {bundled} ligger i pakken.", dest.file_name().unwrap_or_default().to_string_lossy()))
         })
     }
@@ -389,13 +393,13 @@ impl Engine {
         open::that_detached(dir).map_err(io)
     }
 
-    /// Fabric-versionen: instansens egen, eller den nyeste, som så bliver husket.
-    fn loader(&self, inst: &Instance) -> Res<Option<String>> {
-        if !inst.fabric() { return Ok(None); }
-        if inst.loader_version.is_some() { return Ok(inst.loader_version.clone()); }
-        let v = self.installer.fabric_loader(&inst.mc)?;
+    /// Loaderen og dens version: instansens egen, eller den nyeste, som så bliver husket.
+    fn loader(&self, inst: &Instance) -> Res<Option<(Loader, String)>> {
+        let kind = inst.kind();
+        if let Some(v) = inst.loader_version.clone().filter(|_| kind != Loader::None) { return Ok(Some((kind, v))); }
+        let v = match kind { Loader::None => return Ok(None), Loader::Fabric => self.installer.fabric_loader(&inst.mc)?, Loader::Forge => self.installer.forge_loader(&inst.mc)? };
         self.edit(&inst.id, |i| i.loader_version = Some(v.clone()))?;
-        Ok(Some(v))
+        Ok(Some((kind, v)))
     }
 
     /* ---------- Overblik, mods og kopier ---------- */
@@ -455,17 +459,20 @@ impl Engine {
 
     /* ---------- Find og opdatér ---------- */
 
-    pub fn find(&self, id: &str, query: &str, shelf: catalog::Shelf, offset: usize) -> Res<(Vec<catalog::Hit>, u64)> { catalog::search(query, &self.instance(id)?.mc, shelf, offset) }
+    pub fn find(&self, id: &str, query: &str, shelf: catalog::Shelf, client: bool, offset: usize) -> Res<(Vec<catalog::Hit>, u64)> {
+        let inst = self.instance(id)?;
+        catalog::search(query, &inst.mc, inst.kind(), shelf, client, offset)
+    }
     pub fn installed(&self, id: &str) -> Res<HashSet<String>> { catalog::installed(&self.game_dir(id)) }
 
     /// Hvad der sker, hvis noget tilføjes, og den opsætning, det er regnet ud fra.
     pub fn prepare_add(&self, id: &str, hit: &catalog::Hit, shelf: catalog::Shelf) -> Res<(catalog::Adding, Settings)> {
         let inst = self.instance(id)?;
-        Ok((catalog::prepare(hit, shelf, &inst.mc, inst.fabric(), &self.game_dir(id))?, inst.settings()))
+        Ok((catalog::prepare(hit, shelf, &inst.mc, inst.kind(), &self.game_dir(id))?, inst.settings()))
     }
     pub fn check_updates(&self, id: &str) -> Res<(catalog::Check, Settings)> {
         let inst = self.instance(id)?;
-        Ok((catalog::check(&inst.mc, &self.game_dir(id))?, inst.settings()))
+        Ok((catalog::check(&inst.mc, inst.kind(), &self.game_dir(id))?, inst.settings()))
     }
 
     /// Tager en kopi, kører ændringen og sætter alt tilbage, hvis den fejler. Giver kopiens id, så den kan fortrydes.
@@ -493,7 +500,7 @@ impl Engine {
         })
     }
     pub fn apply_updates(&self, id: &str, chosen: &[catalog::Update], basis: &Settings) -> Res<String> {
-        self.undoable(id, basis, "Før mods blev opdateret", |inst, dir, progress| catalog::update(chosen, &inst.mc, dir, progress))
+        self.undoable(id, basis, "Før mods blev opdateret", |inst, dir, progress| catalog::update(chosen, &inst.mc, inst.kind(), dir, progress))
     }
 
     pub fn backups(&self, id: &str) -> Res<Vec<Summary>> { self.backups.list(id) }
@@ -520,6 +527,7 @@ impl Engine {
     /// Et forslag og den opsætning, det er regnet ud fra.
     pub fn plan(&self, id: &str, profile: &str) -> Res<(Plan, Settings)> {
         let inst = self.instance(id)?;
+        if inst.kind() == Loader::Forge { return Err("Presets er lavet til Fabric.".into()); }
         let need = self.installer.required_java(&inst.mc)?;
         let t = Target { mc: &inst.mc, fabric: inst.fabric(), memory_mb: inst.memory_mb, java: &inst.java };
         Ok((optimize::plan(&t, &self.game_dir(id), profile, &self.hardware(), need)?, inst.settings()))
@@ -586,7 +594,7 @@ impl Engine {
         let loader = self.loader(inst)?;
         let own_java = self.own_java(inst)?;
         let step = self.step(id, Phase::Installing, false);
-        let prep = self.installer.prepare(PrepOptions { mc: &inst.mc, loader: loader.as_deref(), own_java, game_dir: &dir, cancel, full: repair, status: &step })?;
+        let prep = self.installer.prepare(PrepOptions { mc: &inst.mc, loader: loader.as_ref().map(|(l, v)| (*l, v.as_str())), own_java, game_dir: &dir, cancel, full: repair, status: &step })?;
         cancel.check()?;
         // Loggen samles i en kø, så en meget snakkesalig mod ikke kan bremse brugerfladen.
         let (tx, rx) = std::sync::mpsc::channel::<Line>();

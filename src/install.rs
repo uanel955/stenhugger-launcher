@@ -1,6 +1,6 @@
 use crate::files::*;
 use crate::system::{read_java, Java};
-use crate::version::{arch, merge_versions, resolve_libraries, this_host, Lib};
+use crate::version::{arch, merge_versions, resolve_libraries, this_host, Lib, Loader};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,20 +17,21 @@ pub struct Installer {
     /// En eksisterende .minecraft, der kun læses fra.
     seed: Option<PathBuf>,
     manifest: Mutex<Option<(Instant, Value)>>,
+    pub(crate) forge_lock: Mutex<()>,
 }
 
 pub struct Prep { pub version: Value, pub java: PathBuf, pub natives: PathBuf, pub game_assets: PathBuf, pub assets: PathBuf, pub libraries: PathBuf, pub log_arg: Option<String>, pub classpath: Vec<PathBuf> }
 
-pub struct PrepOptions<'a> { pub mc: &'a str, pub loader: Option<&'a str>, pub own_java: Option<Java>, pub game_dir: &'a Path, pub cancel: &'a Cancel, pub full: bool, pub status: &'a (dyn Fn(&str, u64, u64) + Sync) }
+pub struct PrepOptions<'a> { pub mc: &'a str, pub loader: Option<(Loader, &'a str)>, pub own_java: Option<Java>, pub game_dir: &'a Path, pub cancel: &'a Cancel, pub full: bool, pub status: &'a (dyn Fn(&str, u64, u64) + Sync) }
 
 fn need_of(v: &Value) -> (String, u32) {
     (v["javaVersion"]["component"].as_str().unwrap_or("jre-legacy").into(), v["javaVersion"]["majorVersion"].as_u64().unwrap_or(8) as u32)
 }
 
 impl Installer {
-    pub fn new(root: PathBuf, seed: Option<PathBuf>) -> Self { Installer { root, seed, manifest: Mutex::new(None) } }
+    pub fn new(root: PathBuf, seed: Option<PathBuf>) -> Self { Installer { root, seed, manifest: Mutex::new(None), forge_lock: Mutex::new(()) } }
 
-    fn dir(&self, rel: &str) -> PathBuf { rel.split('/').fold(self.root.clone(), |p, s| p.join(s)) }
+    pub(crate) fn dir(&self, rel: &str) -> PathBuf { rel.split('/').filter(|s| !s.is_empty()).fold(self.root.clone(), |p, s| p.join(s)) }
 
     /// En opgave ud fra en sti, der er ens i vores mappe og i .minecraft.
     fn task(&self, rel: &str, t: Task) -> Res<Task> {
@@ -117,13 +118,36 @@ impl Installer {
         let (mc, cancel) = (o.mc, o.cancel);
         (o.status)("Finder versionen", 0, 0);
         let base = self.vanilla(mc, cancel)?;
-        let version = match o.loader { Some(l) => merge_versions(&base, &self.fabric(mc, l)?), None => base.clone() };
+        let java_for = |version: &Value, full: bool| -> Res<PathBuf> {
+            let (component, need) = need_of(version);
+            match &o.own_java {
+                Some(j) if j.major < need => Err(format!("Minecraft {mc} kræver Java {need}, men instansen er sat til Java {}. Vælg \"Automatisk\" under Avanceret på Overblik.", j.major)),
+                Some(j) => Ok(j.exe.clone()),
+                None => self.java(&component, cancel, full, &|d, t| (o.status)("Henter Java", d, t)),
+            }
+        };
+        let version = match o.loader {
+            Some((Loader::Forge, v)) => {
+                let java = java_for(&base, false)?;
+                (o.status)("Installerer Forge. Det tager et øjeblik første gang", 0, 0);
+                merge_versions(&base, &self.forge(mc, v, &java, cancel, o.full)?)
+            }
+            Some((_, v)) => merge_versions(&base, &self.fabric(mc, v)?),
+            None => base.clone(),
+        };
         let (classpath, natives) = resolve_libraries(&version, &this_host())?;
 
         let plain = |v: &Value| Task { url: v["url"].as_str().unwrap_or("").into(), size: v["size"].as_u64(), sha1: v["sha1"].as_str().map(String::from), ..Default::default() };
         let jar_rel = format!("versions/{mc}/{mc}.jar");
         let mut tasks = vec![];
-        for l in classpath.iter().chain(&natives) { tasks.push(self.task(&format!("libraries/{}", l.path), l.task())?); }
+        for l in classpath.iter().chain(&natives) {
+            // Filer uden adresse har Forge selv lavet.
+            if l.url.is_empty() {
+                if !safe_join(&self.dir("libraries"), &l.path)?.exists() { return Err("En af Forges filer mangler. Tryk på Reparér filer under Avanceret på Overblik.".into()); }
+                continue;
+            }
+            tasks.push(self.task(&format!("libraries/{}", l.path), l.task())?);
+        }
         tasks.push(self.task(&jar_rel, plain(&base["downloads"]["client"]))?);
         let log = &version["logging"]["client"];
         let mut log_arg = None;
@@ -162,15 +186,17 @@ impl Installer {
         for sub in ["java", "jna", "lwjgl", "netty"] { fs::create_dir_all(natives_dir.join(sub)).map_err(io)?; }
         for n in &natives { extract(&self.dir(&format!("libraries/{}", n.path)), &natives_dir, n)?; }
 
-        let (component, need) = need_of(&version);
-        let java = match o.own_java {
-            Some(j) if j.major < need => return Err(format!("Minecraft {mc} kræver Java {need}, men instansen er sat til Java {}. Vælg \"Automatisk\" under Avanceret på Overblik.", j.major)),
-            Some(j) => j.exe,
-            None => self.java(&component, cancel, o.full, &|d, t| (o.status)("Henter Java", d, t))?,
-        };
+        let java = java_for(&version, o.full)?;
         cancel.check()?;
+        let mut jar = self.dir(&jar_rel);
+        if let Some((Loader::Forge, v)) = o.loader {
+            // Forge springer spillets egen fil over ud fra navnet, så den skal hedde det samme som versionen.
+            let own = safe_join(&self.forge_dir(mc, v)?, &format!("{}.jar", version["id"].as_str().unwrap_or("forge")))?;
+            if !is_good(&own, fs::metadata(&jar).ok().map(|m| m.len()), None, false) { fs::copy(&jar, &own).map_err(io)?; }
+            jar = own;
+        }
         let mut paths: Vec<PathBuf> = vec![];
-        for p in classpath.iter().map(|l| self.dir(&format!("libraries/{}", l.path))).chain([self.dir(&jar_rel)]) { if !paths.contains(&p) { paths.push(p); } }
+        for p in classpath.iter().map(|l| self.dir(&format!("libraries/{}", l.path))).chain([jar]) { if !paths.contains(&p) { paths.push(p); } }
         Ok(Prep { version, java, natives: natives_dir, game_assets, assets: self.dir("assets"), libraries: self.dir("libraries"), log_arg, classpath: paths })
     }
 }
