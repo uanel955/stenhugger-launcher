@@ -78,7 +78,6 @@ fn forge_installerer_og_starter() {
             let first = t.elapsed();
             let prep = inst.prepare(o()).unwrap(); // anden gang er alt på plads
             println!("{mc} med Forge {v}: {first:?}, så {:?}", t.elapsed() - first);
-            assert!(!root.join("launcher_profiles.json").exists());
             // Forges eget indlæsningsvindue kræver et grafikkort, så det springes over her.
             write_file(&game.join("config").join("fml.toml"), b"earlyWindowControl = false\n").unwrap();
             let tester = auth::Account { name: "Demo".into(), uuid: "0".repeat(32), access_token: "ingen-konto".into(), ..Default::default() };
@@ -97,6 +96,7 @@ fn forge_installerer_og_starter() {
             assert!(log.iter().any(there) && log.iter().any(|l| l.to_lowercase().contains("forge")), "{mc} kom ikke i gang");
         });
     });
+    assert!(!root.join("launcher_profiles.json").exists());
 }
 
 /// Mods til Forge findes, hentes og genkendes, og Fabric bliver ikke blandet ind i det.
