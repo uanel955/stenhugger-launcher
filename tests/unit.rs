@@ -525,5 +525,6 @@ fn forge_mods_kan_genkendes() {
     make_zip(&t.0.join("mods").join("ny.jar"), "META-INF/mods.toml", toml.as_bytes());
     make_zip(&t.0.join("mods").join("gammel.jar"), "mcmod.info", br#"[{"modid":"sba","name":"Skyblock Addons","version":"${version}"}]"#);
     let l = content::list_mods(&t.0);
+    assert!(l.iter().all(|m| m.size == fs::metadata(t.0.join("mods").join(&m.file)).unwrap().len() && (now_ms() - m.added).abs() < 60_000));
     assert_eq!(l.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.version.as_str())).collect::<Vec<_>>(), [("jei", "Just Enough Items", ""), ("sba", "Skyblock Addons", "")]);
 }

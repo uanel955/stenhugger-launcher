@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 fn mtime(m: &fs::Metadata) -> f64 { m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs() as f64 * 1000.0 + d.subsec_nanos() as f64 / 1e6) }
 
 #[derive(Clone, Debug, Default)]
-pub struct Mod { pub file: String, pub enabled: bool, pub id: String, pub name: String, pub version: String }
+pub struct Mod { pub file: String, pub enabled: bool, pub id: String, pub name: String, pub version: String, pub size: u64, /** Hvornår filen kom ind i mappen, i ms. */ pub added: i64 }
 
 fn read_mod(file: &Path) -> Option<(String, String, String)> {
     type Cache = Mutex<HashMap<PathBuf, (u64, u64, Option<(String, String, String)>)>>;
@@ -61,7 +61,11 @@ pub fn list_mods(game_dir: &Path) -> Vec<Mod> {
         let file = e.file_name().to_string_lossy().into_owned();
         if !is_mod(&file) { return None; }
         let (id, name, version) = read_mod(&e.path()).unwrap_or_default();
-        Some(Mod { enabled: !file.to_lowercase().ends_with(".disabled"), name: if name.is_empty() { stem(&file).into() } else { name }, id, version, file })
+        // En kopieret fil beholder sin gamle ændringsdato, så det er oprettelsen, der tæller.
+        let meta = e.metadata().ok();
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        let added = meta.and_then(|m| m.created().or(m.modified()).ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+        Some(Mod { size, added, enabled: !file.to_lowercase().ends_with(".disabled"), name: if name.is_empty() { stem(&file).into() } else { name }, id, version, file })
     }).collect();
     mods.sort_by_key(|m| m.name.to_lowercase());
     mods

@@ -87,7 +87,9 @@ impl Script {
             ("1-menu-slet", None, Box::new(|a| click(a, [130.0, 350.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_some())),
             ("2-mods", None, Box::new(|a| { a.dialog = None; let id = a.eng.state().instances[2].id.clone(); a.select(&id); a.show_tab(Tab::Mods); }), Box::new(|a| a.mods.is_some())),
             // Tryk på den første og så med Shift på den tredje: tre skal være valgt.
-            ("2-valgt", None, Box::new(|a| { click(a, [450.0, 175.0], PointerButton::Primary); shift_click(a, [450.0, 255.0]); }), Box::new(|a| a.mouse.is_empty() && a.marked.len() == 3)),
+            ("2-valgt", None, Box::new(|a| { click(a, [450.0, 236.0], PointerButton::Primary); shift_click(a, [450.0, 304.0]); }), Box::new(|a| a.mouse.is_empty() && a.marked.len() == 3)),
+            ("2-sorteret", Some([820.0, 560.0]), Box::new(|a| { a.marked.clear(); click(a, [780.0, 206.0], PointerButton::Primary); }), Box::new(|a| a.mouse.is_empty() && a.sort == (3, true))),
+            ("2-mod-menu", Some([1024.0, 740.0]), Box::new(|a| { a.sort = (0, false); click(a, [450.0, 236.0], PointerButton::Secondary); }), Box::new(|a| a.mouse.is_empty())),
             ("2-opdateringer", None, Box::new(|a| {
                 a.marked.clear();
                 let u = |name: &str, from: &str, to: &str, about: &str| Update { project: name.into(), name: name.into(), from: from.into(), to: to.into(), about: about.into(), old: String::new(), dir: "mods", version: json!({}) };
@@ -95,7 +97,7 @@ impl Script {
                 a.updates = Updates::Ready { check, basis: Default::default(), picked: ["Sodium".to_string()].into() };
                 a.undo = Some(("x".into(), "Zoomify er tilføjet.".into()));
             }), now()),
-            ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
+            ("2-find", None, Box::new(|a| { a.updates = Updates::None; a.undo = None; a.open_finder(stenhugger::catalog::Shelf::Mods); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-find-info", None, Box::new(|a| click(a, [362.0, 237.0], PointerButton::Primary)), Box::new(|a| a.mouse.is_empty() && a.dialog.is_none())),
             ("2-find-klient", None, Box::new(|a| { a.finder.as_mut().unwrap().client = true; a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),
             ("2-find-lille", Some([820.0, 560.0]), Box::new(|a| { a.finder.as_mut().unwrap().client = false; a.finder.as_mut().unwrap().query = "zoom".into(); a.search(false); }), Box::new(|a| a.finder.as_ref().is_some_and(|f| !f.busy))),

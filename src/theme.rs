@@ -186,6 +186,16 @@ pub fn mb(bytes: u64) -> String {
     out + " MB"
 }
 
+/// Til filer, der både kan være meget små og store.
+pub fn size(bytes: u64) -> String {
+    match bytes as f64 / 1048576.0 { m if m < 0.95 => format!("{} KB", bytes.div_ceil(1024)), m if m < 99.95 => format!("{m:.1} MB").replace('.', ","), _ => mb(bytes) }
+}
+
+pub fn date(ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local.timestamp_millis_opt(ms).single().filter(|_| ms > 0).map(|t| t.format("%d-%m-%Y").to_string()).unwrap_or_default()
+}
+
 pub fn ago(ms: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     const MONTHS: [&str; 12] = ["januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november", "december"];

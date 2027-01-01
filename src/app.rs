@@ -123,6 +123,8 @@ pub struct App {
     /// Valgte mods, og den, der sidst blev trykket på.
     pub marked: BTreeSet<String>,
     anchor: Option<String>,
+    /// Kolonnen, de installerede mods er sorteret efter, og om det er omvendt.
+    pub sort: (usize, bool),
     pub form: Tuning,
     pub versions: Vec<(String, bool)>,
     versions_error: String,
@@ -145,7 +147,7 @@ impl App {
         let eng = Engine::new(home(), Box::new(move || ctx.request_repaint()))?;
         let (tx, rx) = channel();
         let mut app = App {
-            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, forge_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
+            eng, ctx: cc.egui_ctx.clone(), tx, rx, selected: None, sort: (0, false), tab: Tab::Overview, notice: String::new(), facts: None, mods: None, snaps: None, planning: Planning::None, fabric_versions: None, forge_versions: None, updates: Updates::None, upgrade: Upgrade::default(), loose: false, finder: None, undo: None, advanced: false, marked: BTreeSet::new(), anchor: None,
             form: Tuning::default(), versions: vec![], versions_error: String::new(), welcome: Welcome::default(), dialog: None, blocks: HashMap::new(), phases: HashMap::new(),
             #[cfg(feature = "selftest")]
             auto_upgrade: false,
@@ -231,7 +233,8 @@ impl App {
         });
     }
 
-    pub fn show_tab(&mut self, t: Tab) { self.tab = t; self.notice.clear(); self.refresh(); }
+    /// Mods-fanen begynder altid ved de installerede.
+    pub fn show_tab(&mut self, t: Tab) { self.tab = t; self.finder = None; self.notice.clear(); self.refresh(); }
 
     /// Kører en ændring af den valgte instans og viser resultatet.
     fn act(&mut self, work: impl FnOnce(&Engine, &str) -> Res<String> + Send + 'static) { self.act_then(work, |a, text| a.notice = text); }
@@ -533,18 +536,26 @@ impl App {
     }
 
     fn mods_tab(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
+        self.mods_nav(ui);
         if self.finder.is_some() { self.find_page(ui, i, idle); return; }
-        let names: Vec<String> = self.mods.iter().flatten().map(|m| m.file.clone()).collect();
+        let sorted = self.mods.clone().map(|mut l| {
+            match self.sort.0 { 1 => l.sort_by_key(|m| m.version.to_lowercase()), 2 => l.sort_by_key(|m| m.added), 3 => l.sort_by_key(|m| m.size), _ => {} }
+            if self.sort.1 { l.reverse(); }
+            l
+        });
+        let names: Vec<String> = sorted.iter().flatten().map(|m| m.file.clone()).collect();
         self.marked.retain(|f| names.contains(f));
-        if !self.marked.is_empty() { self.marked_bar(ui, &names, idle); } else { self.mods_bar(ui, idle, names.len() > 1); }
+        if !self.marked.is_empty() { self.marked_bar(ui, &names, idle); } else { self.mods_bar(ui, idle); }
         self.undo_line(ui, idle);
         self.updates_list(ui, i, idle);
-        let Some(mods) = self.mods.clone() else { hint(ui, "Læser..."); return };
-        if i.kind() == Loader::None { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under Find mods, så skifter den til Fabric."); }
+        let Some(mods) = sorted else { hint(ui, "Læser..."); return };
+        if i.kind() == Loader::None { hint(ui, "Instansen kører uden mod-loader, så mods bliver ikke indlæst. Tilføj en under \"Find mods\", så skifter den til Fabric."); }
         else if mods.is_empty() { hint(ui, "Ingen mods endnu. Tryk på \"Find mods\", eller vælg et preset under Presets."); }
+        if mods.is_empty() { return; }
         ui.spacing_mut().item_spacing.y = 0.0;
+        self.mods_head(ui);
         for m in &mods {
-            row(ui, 40.0, |ui, rect| {
+            row(ui, 34.0, |ui, rect| {
                 let marked = self.marked.contains(&m.file);
                 let r = ui.interact(rect, Id::new(("mod", &m.file)), Sense::click());
                 r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, marked, format!("Vælg {}", m.name)));
@@ -553,20 +564,51 @@ impl App {
                 if r.clicked() { r.surrender_focus(); let range = ui.input(|i| i.modifiers.shift); self.mark(&m.file, &names, range); }
                 let mut on = m.enabled;
                 if check(ui, &mut on, &format!("{} slået til", m.name), idle) { let f = m.file.clone(); self.act(move |e, id| e.toggle_mod(id, &f, on).map(|_| String::new())); }
-                let free = rect.width() - 34.0 - 90.0;
-                let at = Rect::from_min_size(rect.min + vec2(34.0, 0.0), vec2(free * 0.5 - 14.0 - INFO, rect.height()));
+                let [name, version, added, size] = columns(rect);
+                let at = name.with_max_x(name.right() - INFO);
                 let w = line(ui, at, &m.name, bold_font(SIZE), if m.enabled { INK } else { DIM });
                 if !m.enabled { ui.painter().hline(at.left()..=at.left() + w, at.center().y, Stroke::new(1.0_f32, DIM)); }
                 if info(ui, at, w, &m.name) { self.open_mod(&m.file, &m.name); }
-                line(ui, at.translate(vec2(free * 0.5, 0.0)), if m.version.is_empty() { &m.file } else { &m.version }, font(13.0), DIM);
-                if self.marked.is_empty() {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| on_hover(ui, rect, &m.file, |ui| {
-                        let r = button(ui, "Fjern", Look::Danger, idle);
-                        if r.clicked() { self.remove_mods(vec![m.file.clone()]); }
-                        r.has_focus()
-                    }));
-                }
+                line(ui, version, if m.version.is_empty() { "ukendt" } else { &m.version }, font(13.0), DIM);
+                line(ui, added, &date(m.added), font(13.0), DIM);
+                ui.painter().text(size.right_center(), Align2::RIGHT_CENTER, crate::theme::size(m.size), font(13.0), INK);
+                r.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.add_enabled(idle, Button::new(if m.enabled { "Slå fra" } else { "Slå til" })).clicked() { ui.close_menu(); let (f, on) = (m.file.clone(), !m.enabled); self.act(move |e, id| e.toggle_mod(id, &f, on).map(|_| String::new())); }
+                    if ui.button("Åbn på Modrinth").clicked() { ui.close_menu(); self.open_mod(&m.file, &m.name); }
+                    if ui.add_enabled(idle, Button::new(RichText::new("Fjern").color(RED))).clicked() { ui.close_menu(); self.remove_mods(vec![m.file.clone()]); }
+                });
             });
+        }
+    }
+
+    /// Fanerne øverst på Mods: det, man har, og det, man kan hente.
+    fn mods_nav(&mut self, ui: &mut Ui) {
+        let open = self.finder.as_ref().map(|f| f.shelf);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let look = |on| if on { Look::Accent } else { Look::Plain };
+            if button(ui, "Installerede mods", look(open.is_none()), true).clicked() && open.is_some() { self.finder = None; self.refresh(); }
+            for s in SHELVES {
+                let on = open == Some(s);
+                if button(ui, if s == Shelf::Mods { "Find mods" } else { s.name() }, look(on), true).clicked() && !on { self.undo = None; self.open_finder(s); }
+            }
+        });
+    }
+
+    /// Tabellens overskrifter. Et tryk sorterer, og et til vender rækkefølgen.
+    fn mods_head(&mut self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        for (n, (at, name)) in columns(rect).into_iter().zip(["Navn", "Version", "Installeret", "Størrelse"]).enumerate() {
+            let r = ui.interact(at, Id::new(("kolonne", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Sortér efter {}", name.to_lowercase())));
+            focus_ring(ui, &r);
+            // Nyeste og største først.
+            if r.clicked() { self.sort = (n, if self.sort.0 == n { !self.sort.1 } else { n > 1 }); }
+            let on = self.sort.0 == n;
+            let text = if on { format!("{name} {}", if self.sort.1 { "↓" } else { "↑" }) } else { name.into() };
+            let (spot, align) = if n == 3 { (at.right_center(), Align2::RIGHT_CENTER) } else { (at.left_center(), Align2::LEFT_CENTER) };
+            ui.painter().text(spot, align, text, font(12.5), if on || r.hovered() { INK } else { DIM });
         }
     }
 
@@ -581,10 +623,9 @@ impl App {
         });
     }
 
-    fn mods_bar(&mut self, ui: &mut Ui, idle: bool, several: bool) {
+    fn mods_bar(&mut self, ui: &mut Ui, idle: bool) {
         let mut from_pc = false;
         ui.horizontal_wrapped(|ui| {
-            if button(ui, "Find mods", Look::Accent, true).clicked() { self.open_finder(); }
             let checking = matches!(self.updates, Updates::Checking);
             if button(ui, if checking { "Søger..." } else { "Opdateringer" }, Look::Plain, idle && !checking).clicked() { self.check_updates(); }
             ui.menu_button("Mere", |ui| {
@@ -592,7 +633,10 @@ impl App {
                 if ui.add_enabled(idle, Button::new("Tilføj fil fra pc'en")).clicked() { ui.close_menu(); from_pc = true; }
                 if ui.button("Åbn mappe").clicked() { ui.close_menu(); self.open_folder("mods"); }
             }).response.on_hover_cursor(CursorIcon::PointingHand);
-            if several { ui.label(dim("Tryk på mods for at vælge flere.")); }
+            if let Some(l) = self.mods.as_ref().filter(|l| !l.is_empty()) {
+                let total = crate::theme::size(l.iter().map(|m| m.size).sum());
+                ui.label(dim(format!("{} fylder {total}.", if l.len() == 1 { "1 mod".into() } else { format!("{} mods", l.len()) }))).on_hover_text("Tryk på mods for at vælge dem, eller højreklik på en.");
+            }
             if from_pc {
                 self.act(|e, id| {
                     let files = rfd::FileDialog::new().set_title("Tilføj mods").add_filter("Mods", &["jar"]).pick_files().unwrap_or_default();
@@ -693,8 +737,8 @@ impl App {
 
     /* ---------- Find mods ---------- */
 
-    pub fn open_finder(&mut self) {
-        self.finder = Some(Finder { focus: true, ..Default::default() });
+    pub fn open_finder(&mut self, shelf: Shelf) {
+        self.finder = Some(Finder { shelf, focus: true, ..Default::default() });
         self.load_installed();
         self.search(false);
     }
@@ -730,26 +774,21 @@ impl App {
     }
 
     fn find_page(&mut self, ui: &mut Ui, i: &Instance, idle: bool) {
-        let (mut back, mut again, mut more, mut add) = (false, false, false, None);
+        let (mut again, mut more, mut add) = (false, false, None);
         self.undo_line(ui, idle);
         let Some(f) = &mut self.finder else { return };
-        ui.horizontal(|ui| {
-            back = button(ui, "Tilbage", Look::Plain, true).clicked();
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(8.0);
-            for s in SHELVES {
-                let look = if s == f.shelf { Look::Accent } else { Look::Plain };
-                if button(ui, s.name(), look, true).clicked() && s != f.shelf { f.shelf = s; f.hits.clear(); f.total = None; again = true; }
-            }
+        let what = if f.shelf == Shelf::Mods && f.client { "klient-mods".into() } else { f.shelf.name().to_lowercase() };
+        let r = ui.horizontal(|ui| {
+            let filter = if f.shelf == Shelf::Mods { 176.0 } else { 0.0 };
+            let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(ui.available_width() - filter).hint_text(format!("Søg efter {what} til Minecraft {}", i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
             if f.shelf == Shelf::Mods {
-                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (client, name, about) in [(false, "Alle", "Alle mods, der virker i spillet"), (true, "Kun klient", "Kører kun hos dig. Serveren skal ikke have dem")] {
                     if button(ui, name, if client == f.client { Look::Accent } else { Look::Plain }, true).on_hover_text(about).clicked() && client != f.client { f.client = client; f.hits.clear(); f.total = None; again = true; }
                 }
             }
-        });
-        let what = if f.shelf == Shelf::Mods && f.client { "klient-mods".into() } else { f.shelf.name().to_lowercase() };
-        let r = ui.add(TextEdit::singleline(&mut f.query).desired_width(f32::INFINITY).hint_text(format!("Søg efter {what} til Minecraft {}", i.mc)).margin(Margin::symmetric(8, 6)).text_color(INK));
+            r
+        }).inner;
         if std::mem::take(&mut f.focus) { r.request_focus(); }
         again |= f.typing(ui, &r);
         if !f.error.is_empty() { ui.add(Label::new(RichText::new(f.error.as_str()).color(RED)).wrap()); }
@@ -775,7 +814,7 @@ impl App {
             });
         }
         if f.more && !f.hits.is_empty() { ui.add_space(10.0); more = button(ui, if f.busy { "Henter..." } else { "Vis flere" }, Look::Plain, !f.busy).clicked(); }
-        if back { self.finder = None; self.refresh(); } else if again || more { self.search(more && !again); }
+        if again || more { self.search(more && !again); }
         if let Some(h) = add { self.ask_add(h); }
     }
 
@@ -1230,6 +1269,15 @@ fn count(n: u64) -> String {
 fn describe(i: &Instance) -> String { format!("{}{}", i.mc, match i.kind() { Loader::None => String::new(), l => format!(" med {}", l.name()) }) }
 
 /// En række med streg over. Indholdet lægges i en vandret opstilling oven på rækken.
+/// Kolonnerne i listen over installerede mods: navn, version, dato og størrelse.
+fn columns(rect: Rect) -> [Rect; 4] {
+    let (left, right) = (rect.left() + 34.0, rect.right() - 6.0);
+    let size = Rect::from_x_y_ranges(right - 88.0..=right, rect.y_range());
+    let added = Rect::from_x_y_ranges(size.left() - 104.0..=size.left() - 8.0, rect.y_range());
+    let split = left + (added.left() - left) * 0.56;
+    [Rect::from_x_y_ranges(left..=split - 14.0, rect.y_range()), Rect::from_x_y_ranges(split..=added.left() - 14.0, rect.y_range()), added, size]
+}
+
 fn row(ui: &mut Ui, height: f32, f: impl FnOnce(&mut Ui, Rect)) {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     if r.contains_pointer() { ui.painter().rect_filled(rect, 0.0, PANEL); }
