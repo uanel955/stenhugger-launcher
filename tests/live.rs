@@ -79,6 +79,8 @@ fn forge_installerer_og_starter() {
             let prep = inst.prepare(o()).unwrap(); // anden gang er alt på plads
             println!("{mc} med Forge {v}: {first:?}, så {:?}", t.elapsed() - first);
             assert!(!root.join("launcher_profiles.json").exists());
+            // Forges eget indlæsningsvindue kræver et grafikkort, så det springes over her.
+            write_file(&game.join("config").join("fml.toml"), b"earlyWindowControl = false\n").unwrap();
             let tester = auth::Account { name: "Demo".into(), uuid: "0".repeat(32), access_token: "ingen-konto".into(), ..Default::default() };
             let mut args = launch::arguments(&prep, &launch::LaunchOptions { game_dir: &game, account: Some(&tester), memory_mb: 2048, extra_jvm: "" }).unwrap();
             args.push("--demo".into());

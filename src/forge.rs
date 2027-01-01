@@ -59,10 +59,12 @@ impl Installer {
 
     /// Forges del af versionen. Første gang, og når der repareres, installeres den.
     pub(crate) fn forge(&self, mc: &str, forge: &str, java: &Path, cancel: &Cancel, again: bool) -> Res<Value> {
-        // To instanser må ikke installere oven i hinanden.
-        let _one = self.forge_lock.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.forge_dir(mc, forge)?;
         let done = dir.join("forge.json");
+        if done.exists() && !again { return read_json(&done); }
+        // To instanser må ikke installere oven i hinanden. Den anden kan være blevet færdig imens.
+        let _one = self.forge_lock.lock().unwrap_or_else(|e| e.into_inner());
+        cancel.check()?;
         if done.exists() && !again { return read_json(&done); }
 
         let name = format!("{mc}-{forge}");
