@@ -20,7 +20,7 @@ fn counter(mc: &str) -> Option<&'static [u8]> {
     else if mc == "1.21" || mc.starts_with("1.21.") { Some(include_bytes!("../assets/stenhugger-fps-cps-1.21.jar")) } else { None }
 }
 
-static MODS: [ModInfo; 20] = [
+static MODS: [ModInfo; 21] = [
     m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
     m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
     m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
@@ -31,6 +31,7 @@ static MODS: [ModInfo; 20] = [
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
     m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
+    m("badoptimizations", "BadOptimizations", "Sparer arbejde, der ikke har med tegning at gøre, så processoren får mindre at lave."),
     m("better-block-entities", "Better Block Entities", "Tegner kister, skilte og senge meget hurtigere, især når der er mange af dem."),
     m("dynamic-fps", "Dynamic FPS", "Bruger næsten ingen kræfter, når spillet ligger i baggrunden."),
     m("modmenu", "Mod Menu", "En knap i spillets menu, hvor du kan se dine mods og ændre deres indstillinger."),
@@ -44,18 +45,18 @@ static MODS: [ModInfo; 20] = [
 ];
 fn info(slug: &str) -> Option<&'static ModInfo> { MODS.iter().find(|m| m.slug == slug) }
 
-pub const CORE: [&str; 7] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "better-block-entities", "dynamic-fps"];
+pub const CORE: [&str; 6] = ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "dynamic-fps"];
 
-/// Målt den 1. januar 2027 i Minecraft 26.4.1, 1920×1080, med 150 dyr og 200 kister omkring spilleren: uden mods og med Founder's choice.
-pub const MEASURED: [(&str, u32); 2] = [("Ren Minecraft", 270), ("Founder's choice", 625)];
+/// Målt den 1. januar 2027 i Minecraft 26.4.1, 1920×1080, med 150 dyr og 200 kister omkring spilleren. Begge tal er med samme hukommelsesindstilling (G1): én kørsel uden mods og gennemsnittet af to med Founder's choice.
+pub const MEASURED: [(&str, u32); 2] = [("Ren Minecraft", 410), ("Founder's choice", 625)];
 
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str], /** Vises i presettet, men er ikke valgt fra start. */ optional: &'static [&'static str] }
 
 pub static PROFILES: [Profile; 4] = [
-    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright, freecam og shaders.", extra: &["modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris", "freecam", "litematica"], experimental: &[], optional: &["wwaypoints"] },
-    Profile { id: "lunar", name: "Lunar-stil", about: "FPS, CPS, zoom og en stor menu på højre Shift.", extra: &["evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[], optional: &[] },
-    Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &[], experimental: &["c2me-fabric"], optional: &[] },
-    Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["iris", "complementary-reimagined"], experimental: &["distanthorizons"], optional: &[] },
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright, freecam og shaders.", extra: &["badoptimizations", "modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris", "freecam", "litematica"], experimental: &[], optional: &["wwaypoints"] },
+    Profile { id: "lunar", name: "Lunar-stil", about: "FPS, CPS, zoom og en stor menu på højre Shift.", extra: &["badoptimizations", "evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[], optional: &[] },
+    Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &["better-block-entities"], experimental: &["c2me-fabric"], optional: &[] },
+    Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["badoptimizations", "iris", "complementary-reimagined"], experimental: &["distanthorizons"], optional: &[] },
 ];
 pub fn profile(id: &str) -> Option<&'static Profile> { PROFILES.iter().find(|p| p.id == id) }
 

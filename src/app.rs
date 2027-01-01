@@ -1271,7 +1271,7 @@ fn chart(ui: &mut Ui, size: Vec2) {
         line(ui, Rect::from_min_size(pos2(bar.right() + 8.0, at.top()), vec2(66.0, 18.0)), &format!("{fps} FPS"), font(13.0), color);
     }
     line(ui, Rect::from_min_size(rect.min + vec2(12.0, 39.0), vec2(size.x - 24.0, 18.0)), "Målt på vores pc med mange dyr og kister.", font(12.5), DIM);
-    r.on_hover_text("Cirkatal fra Minecraft 26.4.1 i 1920×1080 med 150 dyr og 200 kister. Din egen FPS afhænger af din computer og af, hvad der sker i spillet.");
+    r.on_hover_text("Cirkatal fra få kørsler af Minecraft 26.4.1 i 1920×1080 med 150 dyr og 200 kister. Begge er målt med samme hukommelsesindstilling (G1), som ikke er slået til fra start. Din egen FPS afhænger af din computer og af, hvad der sker i spillet.");
 }
 
 fn draw_star(p: &eframe::egui::Painter, at: eframe::egui::Pos2, r: f32) {
