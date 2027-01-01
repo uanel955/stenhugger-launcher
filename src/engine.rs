@@ -578,6 +578,15 @@ impl Engine {
     }
 
     pub fn backups(&self, id: &str) -> Res<Vec<Summary>> { self.backups.list(id) }
+    /// Den nyeste kopi, hvor mods, pakker eller indstillinger var anderledes end nu. Har man selv taget den, gælder den også.
+    pub fn before_last_change(&self, id: &str) -> Res<Option<Summary>> {
+        const ROOTS: [&str; 3] = ["mods", "resourcepacks", "shaderpacks"];
+        let now: HashSet<(String, u64)> = backup::walk(&self.game_dir(id), &ROOTS).into_iter().map(|f| (f.rel, f.size)).collect();
+        let settings = self.instance(id)?.settings();
+        let then = |s: &backup::Snapshot| s.files.iter().filter(|(r, _)| ROOTS.iter().any(|d| r.split('/').next() == Some(d))).map(|(r, f)| (r.clone(), f.size)).collect::<HashSet<_>>();
+        let Some(found) = self.backups.all(id)?.into_iter().find(|s| s.reason != backup::SAFETY && (s.settings != settings || then(s) != now)) else { return Ok(None) };
+        Ok(self.backups.list(id)?.into_iter().find(|s| s.id == found.id))
+    }
     pub fn create_backup(&self, id: &str) -> Res<()> { self.exclusive(id, "Tager sikkerhedskopi", |inst| self.backup(&inst, "Taget af dig", false).map(|_| ())) }
 
     pub fn delete_backup(&self, id: &str, snap: &str) -> Res<()> {

@@ -777,3 +777,26 @@ fn egne_mods_bliver_naar_presettet_slaas_fra() {
     let i = e.instance(&id).unwrap();
     assert!(i.fabric() && i.profile.is_none() && i.undo.is_none());
 }
+
+#[test]
+fn sidste_aendring_kan_findes() {
+    let t = Tmp::new();
+    let e = start(&t);
+    let id = e.create_instance(&engine::Input { name: "A".into(), mc: "1.21.11".into(), loader: Loader::Fabric, ..Default::default() }).unwrap().id;
+    let dir = e.game_dir(&id);
+    put(&dir, "mods/a.jar", "a");
+    assert!(e.before_last_change(&id).unwrap().is_none());
+    // Kopien før ændringen er den, man selv lige har taget, for de to er ens.
+    e.create_backup(&id).unwrap();
+    assert!(e.before_last_change(&id).unwrap().is_none());
+    e.toggle_mod(&id, "a.jar", false).unwrap();
+    let first = e.before_last_change(&id).unwrap().unwrap();
+    assert!(!first.auto);
+    e.remove_mods(&id, &["a.jar.disabled".to_string()]).unwrap();
+    let last = e.before_last_change(&id).unwrap().unwrap();
+    assert!(last.auto && last.id != first.id);
+    e.restore_backup(&id, &last.id, false).unwrap();
+    assert!(dir.join("mods/a.jar.disabled").exists());
+    // Er den fortrudt, er det næste skridt tilbage til det, der var før den.
+    assert_eq!(e.before_last_change(&id).unwrap().unwrap().id, first.id);
+}

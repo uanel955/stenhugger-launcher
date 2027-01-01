@@ -287,10 +287,10 @@ impl App {
     pub fn undo_last(&mut self) {
         let Some(id) = self.selected.clone() else { return };
         let me = id.clone();
-        self.job(move |e| e.backups(&id), move |a, r| {
+        self.job(move |e| e.before_last_change(&id), move |a, r| {
             if !a.is(&me) || a.dialog.is_some() { return; }
             match r {
-                Ok(l) => match l.into_iter().find(|b| b.auto && !b.damaged && b.reason != stenhugger::backup::SAFETY) {
+                Ok(found) => match found {
                     Some(b) => a.dialog = Some(Dialog::Ask { what: Ask::Restore(b), check: false }),
                     None => a.eng.set_error(&me, Some("Der er ingen ændringer at fortryde. Prøv Reparér filer under Avanceret på Overblik.".into())),
                 },
