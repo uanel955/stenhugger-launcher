@@ -54,7 +54,7 @@ Everything is Rust, and the interface uses egui. Comments in the code are in Dan
 
 If you publish your own version, use your own Microsoft app registration (`CLIENT_ID` in `src/engine.rs`) and your own update address and key (`src/update.rs`).
 
-The small FPS and CPS mod in `assets` is our own. Its source is in `mod`, and `mod/byg.py` builds it with a JDK.
+The small FPS and CPS mod in `assets` is our own. Its settings are in Mod Menu. Its source is in `mod`, and `mod/byg.py` builds it with a JDK.
 
 ## Publishing an update
 

@@ -14,7 +14,7 @@ const fn m(slug: &'static str, name: &'static str, why: &'static str) -> ModInfo
 
 /// Vores egen lille mod med FPS og CPS. Den ligger i launcheren og hentes ikke. Kilden er i mappen `mod`.
 pub const COUNTER: &str = "stenhugger-counter";
-const COUNTER_FILE: &str = "stenhugger-fps-cps-1.0.0.jar";
+const COUNTER_VERSION: &str = "1.1.0";
 fn counter(mc: &str) -> Option<&'static [u8]> {
     if mc.starts_with("26.") { Some(include_bytes!("../assets/stenhugger-fps-cps-26.jar")) }
     else if mc == "1.21" || mc.starts_with("1.21.") { Some(include_bytes!("../assets/stenhugger-fps-cps-1.21.jar")) } else { None }
@@ -34,7 +34,7 @@ static MODS: [ModInfo; 17] = [
     m("badoptimizations", "BadOptimizations", "Sparer arbejde, der ikke har med tegning at gøre, så processoren får mindre at lave."),
     m("dynamic-fps", "Dynamic FPS", "Bruger næsten ingen kræfter, når spillet ligger i baggrunden."),
     m("modmenu", "Mod Menu", "En knap i spillets menu, hvor du kan se dine mods og ændre deres indstillinger."),
-    m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet og ikke andet."),
+    m(COUNTER, "FPS og CPS på skærmen", "Vores egen lille mod. Viser billeder og klik i sekundet i hjørnet. Indstillingerne ligger i Mod Menu."),
     m("evergreenhud", "EvergreenHUD og OneConfig", "Viser FPS og CPS og åbner en stor menu på højre Shift."),
     m("gamma-utils", "Fullbright", "Lyst overalt, også i huler. G slår det til og fra. Nogle servere forbyder det, så tjek reglerne først."),
     m("c2me-fabric", "C2ME", "Danner nyt landskab på flere kerner. Kan give problemer sammen med andre mods."),
@@ -165,9 +165,9 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
         if m.slug == COUNTER {
             if counter(t.mc).is_none() { out.unavailable.push(m.name.into()); continue; }
             let have = mods.iter().find(|x| x.id == COUNTER);
-            if have.is_some_and(|h| h.enabled) { out.in_place.push(m.name.into()); continue; }
+            if have.is_some_and(|h| h.enabled && h.version == COUNTER_VERSION) { out.in_place.push(m.name.into()); continue; }
             let swaps = if mods.iter().any(|x| x.enabled && x.id == "evergreenhud") { " EvergreenHUD og OneConfig bliver slået fra, så tallene ikke står der to gange." } else { "" };
-            let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", "1.0.0") };
+            let (from, to) = match have { Some(h) if h.version != COUNTER_VERSION => (h.version.as_str(), COUNTER_VERSION), Some(_) => ("Slået fra", "Slået til"), None => ("Ikke installeret", COUNTER_VERSION) };
             out.changes.push(Change::new(COUNTER, Kind::Mod, m.name, from, to, &format!("{}{swaps}", m.why)));
             continue;
         }
@@ -307,7 +307,7 @@ pub fn apply(fabric: bool, mc: &str, game_dir: &Path, plan: &Plan, ids: &[String
     }
     if has(COUNTER) {
         for m in now.iter().filter(|m| m.id == COUNTER) { fs::remove_file(game_dir.join("mods").join(&m.file)).map_err(io)?; }
-        write_file(&game_dir.join("mods").join(COUNTER_FILE), counter(mc).ok_or("Tælleren findes ikke til denne version")?)?;
+        write_file(&game_dir.join("mods").join(format!("stenhugger-fps-cps-{COUNTER_VERSION}.jar")), counter(mc).ok_or("Tælleren findes ikke til denne version")?)?;
     }
 
     let mut done = Applied::default();

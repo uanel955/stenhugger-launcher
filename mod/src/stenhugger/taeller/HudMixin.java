@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import stenhugger.clicks.Clicks;
+import stenhugger.counter.Settings;
 
 /** Tegner tallene sammen med resten af skærmen, så F1 også skjuler dem. */
 @Mixin(targets = {"net.minecraft.client.gui.Hud", "net.minecraft.client.gui.Gui"}) // Gui før 26.2, Hud siden
@@ -22,9 +22,12 @@ abstract class HudMixin {
 
     private static void stenhugger$draw(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
-        int left = Clicks.LEFT.count(), right = Clicks.RIGHT.count();
-        if (mc.getDebugOverlay().showDebugScreen()) return;
-        g.text(mc.font, mc.getFps() + " FPS", 4, 4, 0xFFFFFFFF);
-        g.text(mc.font, left + " | " + right + " CPS", 4, 15, 0xFFFFFFFF);
+        var lines = Settings.lines(mc.getFps());
+        if (lines.isEmpty() || mc.getDebugOverlay().showDebugScreen()) return;
+        float scale = Settings.scale();
+        g.pose().pushMatrix();
+        g.pose().translate(4, 4).scale(scale);
+        for (int i = 0; i < lines.size(); i++) g.text(mc.font, lines.get(i), 0, i * 11, 0xFFFFFFFF);
+        g.pose().popMatrix();
     }
 }

@@ -1,14 +1,15 @@
 {
   "schemaVersion": 1,
   "id": "stenhugger-counter",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Stenhugger FPS & CPS",
-  "description": "Shows frames and clicks per second in the corner. Nothing else.",
+  "description": "Shows frames and clicks per second in the corner. Nothing else. Settings are in Mod Menu.",
   "authors": ["Stenhugger"],
   "contact": { "sources": "https://github.com/uanel955/stenhugger-launcher" },
   "license": "GPL-3.0-only",
   "icon": "assets/stenhugger-counter/icon.png",
   "environment": "client",
+  "entrypoints": { "modmenu": ["stenhugger.menu.MenuEntry"] },
   "mixins": ["stenhugger-counter.mixins.json"],
   "depends": { "minecraft": "VERSIONS" }
 }

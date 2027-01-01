@@ -1,4 +1,4 @@
-package stenhugger.clicks;
+package stenhugger.counter;
 
 import java.util.ArrayDeque;
 

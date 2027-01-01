@@ -190,6 +190,19 @@ fn kun_en_taeller_ad_gangen() {
         assert!(has(on) && !has(off), "{p}: {:?}", mods.iter().map(|m| (&m.id, m.enabled)).collect::<Vec<_>>());
     }
     assert!(e.plan(&i.id, "founder").unwrap().0.in_place.iter().any(|n| n == "FPS og CPS på skærmen"));
+    // En ældre tæller bliver tilbudt som opdatering og erstattet, så der aldrig ligger to.
+    let mods = e.game_dir(&i.id).join("mods");
+    let old = e.mods(&i.id).into_iter().find(|m| m.id == "stenhugger-counter").unwrap();
+    std::fs::remove_file(mods.join(&old.file)).unwrap();
+    let mut z = zip::ZipWriter::new(std::fs::File::create(mods.join("stenhugger-fps-cps-1.0.0.jar")).unwrap());
+    z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, br#"{"schemaVersion":1,"id":"stenhugger-counter","version":"1.0.0","name":"Stenhugger FPS & CPS"}"#).unwrap();
+    z.finish().unwrap();
+    let (plan, basis) = e.plan(&i.id, "founder").unwrap();
+    assert!(plan.changes.iter().any(|c| c.id == "stenhugger-counter"));
+    e.apply_plan(&i.id, &plan, &basis, &["stenhugger-counter".into()]).unwrap();
+    let now: Vec<_> = e.mods(&i.id).into_iter().filter(|m| m.id == "stenhugger-counter").collect();
+    assert!(now.len() == 1 && now[0].version != "1.0.0" && now[0].enabled);
 }
 
 /// Microsoft skal give en kode til vores app. Selve login kræver et menneske.
