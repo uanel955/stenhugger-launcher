@@ -18,7 +18,7 @@ use stenhugger::modrinth;
 use stenhugger::version::Loader;
 use stenhugger::startmenu::{self, Place};
 use stenhugger::update::Release;
-use stenhugger::optimize::{self, Change, Kind, COUNTER, gb, recommend_memory, Plan, MEASURED, PROFILES};
+use stenhugger::optimize::{self, Change, Fetch, Kind, COUNTER, gb, recommend_memory, Plan, MEASURED, PROFILES};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 const DISCLAIMER: &str = "Ikke et officielt Minecraft-produkt. Ikke godkendt af eller tilknyttet Mojang eller Microsoft.";
@@ -39,6 +39,8 @@ pub enum Ask { Delete, PresetOff, Export, Restore(Summary), DeleteBackup(Summary
 pub enum Dialog {
     StartMenu { busy: bool, error: String },
     Add { plan: Adding, basis: Settings },
+    /// Viser alt, det valgte preset henter. Selve forslaget ligger i `planning`.
+    Preset,
     Rename { name: String, error: String, focus: bool },
     Login { code: Option<String>, busy: bool, error: String },
     Ask { what: Ask, check: bool },
@@ -309,11 +311,21 @@ impl App {
             if !a.is(&me) { return; }
             match r {
                 Ok((plan, _)) if plan.profile != *wanted => {} // et nyere valg er på vej
-                Ok((plan, basis)) => { let picked = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect(); a.planning = Planning::Ready { plan, basis, picked }; }
+                Ok((plan, basis)) => { let picked = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect(); a.show_plan(plan, basis, picked); }
                 Err(e) => { a.planning = Planning::None; a.eng.set_error(&me, Some(e)); }
             }
         });
     }
+
+    /// Et preset, man ikke har, viser først alt det, der bliver hentet.
+    fn show_plan(&mut self, plan: Plan, basis: Settings, picked: HashSet<String>) {
+        let new = self.current().is_some_and(|i| i.profile.as_deref() != Some(plan.profile.as_str()));
+        let ask = new && self.tab == Tab::Perf && self.dialog.is_none() && !plan.fetches(|id| picked.contains(id)).is_empty();
+        self.planning = Planning::Ready { plan, basis, picked };
+        if ask { self.dialog = Some(Dialog::Preset); }
+    }
+
+    fn install_preset(&mut self, plan: Plan, basis: Settings, ids: Vec<String>) { self.act(move |e, id| e.apply_plan(id, &plan, &basis, &ids).map(|_| "Presettet er installeret. Du kan fjerne det igen her.".into())); }
 
     #[cfg(feature = "selftest")]
     pub fn selftest_plan(&mut self, p: &str) { self.load_plan(p); }
@@ -376,7 +388,13 @@ impl App {
         ui.add_space(4.0);
     }
 
-    fn close_dialog(&mut self) { if let Some(Dialog::Login { .. }) = self.dialog.take() { self.eng.cancel_login(); } }
+    fn close_dialog(&mut self) {
+        match self.dialog.take() {
+            Some(Dialog::Login { .. }) => self.eng.cancel_login(),
+            Some(Dialog::Preset) => self.planning = Planning::None,
+            _ => {}
+        }
+    }
 
     /* ---------- Tegning ---------- */
 
@@ -877,7 +895,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if f.installed.contains(&h.project) { ui.label(RichText::new("Installeret").color(PATINA)).on_hover_text("Ligger allerede i instansen"); }
                     else if f.preparing.as_ref() == Some(&h.project) { ui.label(dim("Ser efter...")); }
-                    else { ui.push_id(&h.project, |ui| if button(ui, "Installér", Look::Plain, idle && f.preparing.is_none()).on_hover_text(format!("Se, hvad {} trækker med sig", h.title)).clicked() { add = Some(h.clone()); }); }
+                    else { ui.push_id(&h.project, |ui| if button(ui, "Download", Look::Plain, idle && f.preparing.is_none()).on_hover_text(format!("Se, hvad {} trækker med sig", h.title)).clicked() { add = Some(h.clone()); }); }
                 });
             });
         }
@@ -935,23 +953,24 @@ impl App {
             Planning::Ready { plan, basis, picked } => {
                 let title = optimize::profile(&plan.profile).map_or("Presettet", |p| p.name);
                 if active != Some(plan.profile.as_str()) { ui.label(bold(format!("{title} er ikke installeret endnu.")).color(AMBER)); }
+                let fetches = plan.fetches(|id| picked.contains(id));
+                let helpers: Vec<&str> = fetches.iter().filter(|f| f.helper).map(|f| f.title).collect();
                 // Øverst, så man ikke skal forbi hele listen for at sige ja.
                 ui.horizontal(|ui| {
                     let n = picked.len();
                     let new = active != Some(plan.profile.as_str());
                     // Mods bliver hentet, så knappen siger, hvor mange. Resten er ændringer i det, man har.
-                    let mods = plan.changes.iter().filter(|c| picked.contains(&c.id) && c.kind == Kind::Mod).count();
-                    let text = match (n, mods, n - mods) {
-                        (0, ..) => if new { "Brug presettet" } else { "Intet valgt" }.into(),
-                        (_, 0, 1) => "Gem 1 ændring".into(),
-                        (_, 0, r) => format!("Gem {r} ændringer"),
-                        (_, 1, _) => "Installér 1 mod".into(),
-                        (_, m, _) => format!("Installér {m} mods"),
+                    let text = match (n, fetches.is_empty()) {
+                        (0, _) => if new { "Brug presettet" } else { "Intet valgt" }.into(),
+                        (1, true) => "Gem 1 ændring".into(),
+                        (_, true) => format!("Gem {n} ændringer"),
+                        _ => format!("Download {}", amount(&fetches)),
                     };
                     if button(ui, &text, Look::Accent, (n > 0 || new) && idle).clicked() { go = Some((plan.clone(), basis.clone(), picked.iter().cloned().collect::<Vec<_>>())); }
                     shut = button(ui, "Luk", Look::Plain, true).clicked();
                     if active == Some(plan.profile.as_str()) && button(ui, "Fjern", Look::Plain, idle).clicked() { self.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }
                 });
+                if !helpers.is_empty() { hint(ui, &format!("{} følger med, fordi de andre ikke kan køre uden: {}.", if helpers.len() == 1 { "1 hjælpemod".into() } else { format!("{} hjælpemods", helpers.len()) }, helpers.join(", "))); }
                 if !plan.note.is_empty() { hint(ui, &plan.note); }
                 if let Some(old) = preset(i).filter(|_| active != Some(plan.profile.as_str()) && !plan.changes.iter().any(|c| c.kind == Kind::Tidy)) { hint(ui, &format!("Lægges oven i {old}. Fjern {old} først, hvis du kun vil have det nye.")); }
                 let groups: [(&str, Color32, fn(&Change) -> bool); 5] = [
@@ -983,7 +1002,7 @@ impl App {
             }
         }
         if shut { self.planning = Planning::None; }
-        if let Some((plan, basis, ids)) = go { self.act(move |e, id| e.apply_plan(id, &plan, &basis, &ids).map(|_| "Presettet er installeret. Du kan fjerne det igen her.".into())); }
+        if let Some((plan, basis, ids)) = go { self.install_preset(plan, basis, ids); }
         self.memory(ui, i, idle);
     }
 
@@ -1133,7 +1152,8 @@ impl App {
         let account = self.eng.state().account.as_ref().map(|a| a.name.clone());
         let title = match &d {
             Dialog::Rename { .. } => format!("Omdøb {}", inst.as_ref().map_or("", |i| &i.name)),
-            Dialog::Add { plan, .. } => format!("Installér {}?", plan.title),
+            Dialog::Add { plan, .. } => format!("Download {}?", plan.title),
+            Dialog::Preset => match &self.planning { Planning::Ready { plan, .. } => optimize::profile(&plan.profile).map_or("Preset", |p| p.name).into(), _ => String::new() },
             Dialog::StartMenu { .. } => "Vil du have Stenhugger i Start-menuen?".into(),
             Dialog::Login { .. } => account.clone().unwrap_or("Log ind".into()),
             Dialog::Ask { what, .. } => match what { Ask::Stop(_) => "Stop Minecraft?".into(), Ask::Delete => format!("Slet {}?", inst.as_ref().map_or("", |i| &i.name)), Ask::Export => "Eksportér som modpack".into(), Ask::Restore(b) => if b.auto { format!("Gendan: {}?", b.reason) } else { "Gendan kopien?".into() }, Ask::DeleteBackup(_) => "Slet kopien?".into(), Ask::PresetOff => format!("Fjern {}?", inst.as_ref().and_then(preset).unwrap_or("presettet")) },
@@ -1159,11 +1179,54 @@ impl App {
                         });
                         hint(ui, "Launcheren tager en kopi først, så du kan fortryde. Verdener røres ikke.");
                         ui.horizontal(|ui| {
-                            if button(ui, "Installér", Look::Primary, true).clicked() {
+                            if button(ui, "Download", Look::Primary, true).clicked() {
                                 close = true;
                                 let (plan, basis) = (plan.clone(), basis.clone());
                                 then = Some(Box::new(move |a| { let text = format!("{} er installeret.", plan.title); a.act_then(move |e, id| e.add_found(id, &plan, &basis), move |a, snap| a.undo = Some((snap, text))); }));
                             }
+                            close |= button(ui, "Annullér", Look::Plain, true).clicked();
+                        });
+                    }
+                    Dialog::Preset => {
+                        let Planning::Ready { plan, basis, picked } = &self.planning else { close = true; return };
+                        let fetches = plan.fetches(|id| picked.contains(id));
+                        let total: u64 = fetches.iter().filter_map(|f| f.size).sum();
+                        ui.add(Label::new(RichText::new(format!("Du downloader {}, {} i alt:", amount(&fetches), crate::theme::size(total))).color(INK)).wrap());
+                        ScrollArea::vertical().max_height((ctx.screen_rect().height() - 300.0).clamp(160.0, 420.0)).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.set_width(430.0);
+                            let list = |ui: &mut Ui, title: &str, part: Vec<&Fetch>| {
+                                if part.is_empty() { return; }
+                                heading(ui, title, INK);
+                                for f in part {
+                                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                                    let w = line(ui, rect.with_max_x(rect.right() - 90.0), f.title, font(SIZE), INK);
+                                    if f.warn { line(ui, rect.with_min_x(rect.left() + w + 12.0).with_max_x(rect.right() - 90.0), "Forbudt på nogle servere", font(12.5), AMBER); }
+                                    ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, f.size.map_or("ligger klar".into(), crate::theme::size), font(13.0), DIM);
+                                }
+                                ui.add_space(8.0);
+                            };
+                            list(ui, "Mods", fetches.iter().filter(|f| !f.helper && !f.shader).collect());
+                            list(ui, "Hjælpemods, som de andre ikke kan køre uden", fetches.iter().filter(|f| f.helper).collect());
+                            list(ui, "Shaders", fetches.iter().filter(|f| f.shader).collect());
+                            let rest: Vec<&Change> = plan.changes.iter().filter(|c| picked.contains(&c.id) && c.kind != Kind::Mod).collect();
+                            if !rest.is_empty() {
+                                heading(ui, "Ændres også", INK);
+                                for c in rest {
+                                    let about = match c.kind { Kind::Tidy => c.why.split_inclusive(". ").next().unwrap_or("").trim().to_string(), _ if !c.details.is_empty() => c.details.join(", "), _ => format!("{} → {}", c.from, c.to) };
+                                    ui.add(Label::new(RichText::new(format!("{}: {about}", c.title)).size(13.0).color(DIM)).wrap());
+                                }
+                            }
+                        });
+                        hint(ui, "Launcheren tager en kopi først, så du kan fortryde. Verdener røres ikke.");
+                        ui.horizontal(|ui| {
+                            let idle = inst.as_ref().is_some_and(|i| self.status(&i.id).phase == Phase::Idle);
+                            if button(ui, "Download", Look::Primary, idle).clicked() {
+                                let (plan, basis, ids) = (plan.clone(), basis.clone(), picked.iter().cloned().collect());
+                                close = true;
+                                then = Some(Box::new(move |a| a.install_preset(plan, basis, ids)));
+                            }
+                            if button(ui, "Vælg selv", Look::Plain, true).on_hover_text("Se listen, og vælg til og fra").clicked() { then = Some(Box::new(|a| a.dialog = None)); }
                             close |= button(ui, "Annullér", Look::Plain, true).clicked();
                         });
                     }
@@ -1281,6 +1344,13 @@ impl App {
 }
 
 /// Navnet på det preset, instansen bruger. Et, der ikke findes længere, kan stadig slås fra.
+/// "18 mods og 1 shader"
+fn amount(f: &[Fetch]) -> String {
+    let shaders = f.iter().filter(|f| f.shader).count();
+    let part = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+    [part(f.len() - shaders, "mod", "mods"), part(shaders, "shader", "shaders")].into_iter().flatten().collect::<Vec<_>>().join(" og ")
+}
+
 fn preset(i: &Instance) -> Option<&str> { i.profile.as_deref().and_then(|p| PROFILES.iter().find(|x| x.id == p).map(|x| x.name).or(i.undo.as_ref().map(|u| u.profile.as_str()))) }
 
 fn tuning(i: &Instance) -> Tuning { Tuning { memory_mb: i.memory_mb, jvm: i.jvm.clone(), java: i.java.clone() } }

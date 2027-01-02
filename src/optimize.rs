@@ -125,6 +125,7 @@ pub struct Change {
     pub id: String, pub kind: Kind, pub experimental: bool, pub optional: bool, pub title: String, pub excludes: Option<&'static str>,
     pub from: String, pub to: String, pub why: String, pub details: Vec<String>,
     version: Value, memory: u64, options: Vec<(String, String)>, files: Vec<PathBuf>,
+    /** Mods, den ikke kan køre uden, og som skal hentes eller slås til. */ helpers: Vec<Helper>,
 }
 
 impl Change {
@@ -133,12 +134,32 @@ impl Change {
     /// Om ændringen er valgt, når presettet åbnes.
     pub fn chosen(&self) -> bool { !self.experimental && !self.optional }
     fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
-        Change { id: id.into(), kind, experimental: false, optional: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![], files: vec![] }
+        Change { id: id.into(), kind, experimental: false, optional: false, title: title.into(), excludes: None, from: from.into(), to: to.into(), why: why.into(), details: vec![], version: Value::Null, memory: 0, options: vec![], files: vec![], helpers: vec![] }
     }
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct Plan { pub profile: String, pub changes: Vec<Change>, pub in_place: Vec<String>, pub unavailable: Vec<String>, pub note: String }
+
+/// Noget, et preset lægger ind. `size` mangler, når det ikke skal hentes, fordi det ligger der i forvejen.
+pub struct Fetch<'a> { pub title: &'a str, pub size: Option<u64>, pub helper: bool, pub shader: bool, pub warn: bool }
+
+impl Plan {
+    /// Alt, de valgte ændringer lægger ind, med de hjælpemods, der følger med, til sidst.
+    pub fn fetches(&self, picked: impl Fn(&str) -> bool) -> Vec<Fetch<'_>> {
+        let on: Vec<&Change> = self.changes.iter().filter(|c| c.kind == Kind::Mod && picked(&c.id)).collect();
+        let mut seen: HashSet<&str> = on.iter().filter_map(|c| c.version["project_id"].as_str()).collect();
+        let size = |c: &Change| modrinth::size(&c.version).filter(|_| c.from != "Slået fra");
+        let mut out: Vec<Fetch> = on.iter().map(|c| Fetch { title: &c.title, size: size(c), helper: false, shader: info(&c.id).is_some_and(|m| m.shader), warn: c.warn() }).collect();
+        let mut helpers: Vec<Fetch> = on.iter().flat_map(|c| &c.helpers).filter(|h| seen.insert(&h.project)).map(|h| Fetch { title: &h.title, size: h.size, helper: true, shader: false, warn: false }).collect();
+        helpers.sort_by_key(|h| h.title.to_lowercase());
+        out.extend(helpers);
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Helper { project: String, title: String, size: Option<u64> }
 
 pub struct Target<'a> { pub mc: &'a str, pub fabric: bool, pub memory_mb: u64, pub java: &'a str, /** Det preset, der er slået til nu. */ pub old: Option<&'a str>, /** SHA-1 på de mods, der var der før det første preset. */ pub before: &'a [String], /** De filer, presettet selv lagde i mods, hvis det vides. */ pub mine: Option<&'a [String]> }
 
@@ -154,6 +175,14 @@ fn dependency_note(v: &Value) -> Res<String> {
         });
     }
     Ok(notes.join(" "))
+}
+
+/// De hjælpemods, der følger med, og som ikke allerede er klar i instansen.
+fn helpers(v: &Value, name: &str, mc: &str, installed: &HashMap<String, Have>) -> Res<Vec<Helper>> {
+    // Kan en af dem ikke findes, siger installationen det. Listen skal stadig kunne vises.
+    let all = resolve_mods(vec![Pick { version: v.clone(), by: name.into(), dir: "mods", pinned: false }], mc, "fabric").unwrap_or_default();
+    all.iter().skip(1).filter_map(|p| Some((p.version["project_id"].as_str()?, &p.version))).filter(|(p, _)| installed.get(*p).is_none_or(|h| !h.enabled))
+        .map(|(p, v)| Ok(Helper { project: p.into(), title: modrinth::title(p)?, size: modrinth::size(v).filter(|_| !installed.contains_key(p)) })).collect()
 }
 
 /// Bruges af næsten alle mods, men ikke alle skriver det på Modrinth. Den bliver altid liggende.
@@ -208,19 +237,20 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
 
     let wanted: Vec<(&ModInfo, bool)> = CORE.iter().chain(p.extra).chain(p.optional).map(|s| (*s, false)).chain(p.experimental.iter().map(|s| (*s, true))).filter_map(|(s, e)| Some((info(s)?, e))).collect();
     let installed = installed_projects(game_dir)?;
-    let found: Mutex<HashMap<&str, (Value, String)>> = Mutex::default();
+    let found: Mutex<HashMap<&str, (Value, String, Vec<Helper>)>> = Mutex::default();
     let mods = list_mods(game_dir);
     let online: Vec<_> = wanted.iter().filter(|(m, _)| m.slug != COUNTER).collect();
     pool(&online, 8, &|| {}, |(m, _)| {
         if let Some(v) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })? {
             let note = dependency_note(&v)?;
-            found.lock().unwrap().insert(m.slug, (v, note));
+            let more = helpers(&v, m.name, t.mc, &installed)?;
+            found.lock().unwrap().insert(m.slug, (v, note, more));
         }
         Ok(())
     })?;
     let mut found = found.into_inner().unwrap();
     if let Some(old) = t.old.and_then(profile).filter(|o| o.id != p.id) {
-        let wanted = found.values().filter_map(|(v, _)| v["project_id"].as_str().map(String::from)).collect();
+        let wanted = found.values().filter_map(|(v, ..)| v["project_id"].as_str().map(String::from)).collect();
         out.changes.extend(tidy(t, old, p, game_dir, &installed, &mods, wanted)?);
     }
     for (m, experimental) in wanted {
@@ -233,7 +263,7 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
             out.changes.push(Change::new(COUNTER, Kind::Mod, m.name, from, to, &format!("{}{swaps}", m.why)));
             continue;
         }
-        let Some((v, needs)) = found.remove(m.slug) else { out.unavailable.push(m.name.into()); continue };
+        let Some((v, needs, more)) = found.remove(m.slug) else { out.unavailable.push(m.name.into()); continue };
         let have = installed.get(v["project_id"].as_str().unwrap_or(""));
         if have.is_some_and(|h| h.enabled) { out.in_place.push(m.name.into()); continue; }
         let kind = v["version_type"].as_str().unwrap_or("release");
@@ -241,7 +271,8 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
         let why = [m.why, &unstable, &needs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let (from, to) = if have.is_some() { ("Slået fra", "Slået til") } else { ("Ikke installeret", v["version_number"].as_str().unwrap_or("?")) };
         out.changes.push(Change { experimental: experimental || kind != "release", optional: p.optional.contains(&m.slug), excludes: m.excludes, ..Change::new(m.slug, Kind::Mod, m.name, from, to, &why) });
-        out.changes.last_mut().unwrap().version = v;
+        let c = out.changes.last_mut().unwrap();
+        (c.version, c.helpers) = (v, more);
     }
 
     let memory = recommend_memory(profile_id, hw.ram_mb, list_mods(game_dir).len());

@@ -113,14 +113,16 @@ impl Script {
             ("2-shaders-lille", Some([820.0, 560.0]), Box::new(|_| {}), now()),
             ("3-ydelse", Some([1024.0, 740.0]), Box::new(|a| { a.dialog = None; a.finder = None; a.show_tab(Tab::Perf); }), now()),
             ("3-ydelse-forslag", None, Box::new(|a| a.selftest_plan("quality")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
-            ("3-skift", None, Box::new(|a| if let Planning::Ready { plan, picked, .. } = &mut a.planning {
+            ("3-skift", None, Box::new(|a| { a.dialog = None; if let Planning::Ready { plan, picked, .. } = &mut a.planning {
                 let mut c = plan.changes[0].clone();
                 (c.id, c.kind, c.title, c.from, c.to) = ("tidy".into(), stenhugger::optimize::Kind::Tidy, "Ryd op efter Maksimal FPS".into(), String::new(), "1 fil".into());
                 c.why = "Fjerner Better Block Entities. Mods, du selv har installeret, bliver.".into();
                 picked.insert(c.id.clone());
                 plan.changes.insert(0, c);
-            }), now()),
+            } }), now()),
             ("3-founder", Some([1120.0, 900.0]), Box::new(|a| a.selftest_plan("founder")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
+            ("3-popup-lille", Some([820.0, 560.0]), Box::new(|_| {}), Box::new(|a| matches!(a.dialog, Some(Dialog::Preset)))),
+            ("3-founder-liste", Some([1120.0, 900.0]), Box::new(|a| a.dialog = None), now()),
             ("3-slaa-fra", None, Box::new(|a| { a.planning = Planning::None; a.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }), now()),
             ("3-hukommelse", Some([1024.0, 940.0]), Box::new(|a| { a.dialog = None; a.planning = Planning::None; a.form.memory_mb = 6144; }), now()),
             ("4-kopier", Some([1024.0, 740.0]), tab(Tab::Backups), Box::new(|a| a.snaps.is_some())),

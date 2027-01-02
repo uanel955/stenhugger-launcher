@@ -62,7 +62,7 @@ pub fn prepare(hit: &Hit, shelf: Shelf, mc: &str, loader: Loader, game_dir: &Pat
     let have = installed_projects(game_dir)?;
     let mut notes = vec![];
     match v["version_type"].as_str() { Some(k) if k != "release" => notes.push(format!("Kun udgivet som {k} til {mc}, så den kan have fejl.")), _ => {} }
-    if hit.downloads < 1000 { notes.push(format!("Kun hentet {} gange. Installér den kun, hvis du stoler på {}.", hit.downloads, if hit.author.is_empty() { "udgiveren" } else { &hit.author })); }
+    if hit.downloads < 1000 { notes.push(format!("Kun hentet {} gange. Download den kun, hvis du stoler på {}.", hit.downloads, if hit.author.is_empty() { "udgiveren" } else { &hit.author })); }
     let needed = if loader == Loader::Forge { "Oculus" } else { "Iris" };
     if shelf == Shelf::Shaders && !list_mods(game_dir).iter().any(|m| m.enabled && ["iris", "oculus"].contains(&m.id.as_str())) { notes.push(format!("Shaders virker først, når modden {needed} også er installeret.")); }
 

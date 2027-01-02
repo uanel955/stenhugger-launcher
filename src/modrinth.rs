@@ -36,6 +36,9 @@ pub fn by_hash(hashes: &[String]) -> Res<Value> {
 }
 
 /// Filens navn og en hente-opgave til `dir`.
+/// Hvor meget udgaven fylder at hente.
+pub fn size(v: &Value) -> Option<u64> { let f = v["files"].as_array()?; f.iter().find(|f| f["primary"] == true).or(f.first())?["size"].as_u64() }
+
 pub fn task(v: &Value, dir: &Path) -> Res<Task> {
     let files = v["files"].as_array().filter(|f| !f.is_empty()).ok_or("Modden har ingen filer")?;
     let f = files.iter().find(|f| f["primary"] == true).unwrap_or(&files[0]);

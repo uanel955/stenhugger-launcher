@@ -167,7 +167,16 @@ fn presets_til_og_fra() {
         let ids: Vec<String> = plan.changes.iter().filter(|c| c.chosen()).map(|c| c.id.clone()).collect();
         let picks = plan.changes.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
         println!("{p}: {picks:?}");
+        // Knappen skal love præcis det, der kommer ned.
+        let all = plan.fetches(|id| ids.iter().any(|i| i == id));
+        let shaders = all.iter().filter(|f| f.shader).count();
+        let mods = all.len() - shaders;
+        println!("   {mods} mods, {shaders} shaders, hjælpemods: {:?}", all.iter().filter(|f| f.helper).map(|f| f.title).collect::<Vec<_>>());
+        let had: Vec<String> = e.mods(&i.id).into_iter().filter(|m| m.enabled).map(|m| m.file).collect();
+        let had_shaders = e.packs(&i.id, stenhugger::catalog::Shelf::Shaders).len();
         e.apply_plan(&i.id, &plan, &basis, &ids).unwrap();
+        assert_eq!(e.mods(&i.id).iter().filter(|m| m.enabled && !had.contains(&m.file)).count(), mods, "{p}");
+        assert_eq!(e.packs(&i.id, stenhugger::catalog::Shelf::Shaders).len() - had_shaders, shaders, "{p}");
         assert_eq!(e.instance(&i.id).unwrap().profile.as_deref(), Some(p));
         let ids: Vec<String> = e.mods(&i.id).into_iter().map(|m| m.id).collect();
         println!("   {ids:?}");
