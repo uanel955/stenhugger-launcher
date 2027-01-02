@@ -824,3 +824,9 @@ fn fjern_shader_og_ressourcepakke_og_fortryd() {
     e.restore_backup(&id, &snap, false).unwrap();
     assert_eq!(names(Packs), [("mappe".to_string(), 8)]);
 }
+
+#[test]
+fn forges_filer_kan_hentes_et_andet_sted() {
+    assert_eq!(mirror("https://maven.minecraftforge.net/com/typesafe/akka/a/1/a-1.jar").as_deref(), Some("https://repo1.maven.org/maven2/com/typesafe/akka/a/1/a-1.jar"));
+    for own in ["https://maven.minecraftforge.net/net/minecraftforge/forge/1/forge-1.jar", "https://libraries.minecraft.net/a/b.jar", "https://maven.minecraftforge.net.ondt.dk/a/b.jar"] { assert_eq!(mirror(own), None, "{own}"); }
+}

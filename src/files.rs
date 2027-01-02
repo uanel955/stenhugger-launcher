@@ -139,9 +139,15 @@ pub fn enc(s: &str) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct Task { pub url: String, pub dest: PathBuf, pub size: Option<u64>, pub sha1: Option<String>, pub seed: Option<PathBuf> }
 
-fn fetch(task: &Task, tmp: &Path, cancel: &Cancel, on_bytes: &(dyn Fn(i64) + Sync), got: &mut u64) -> Res<()> {
-    let res = agent().get(&task.url).call().map_err(|e| match e {
-        ureq::Error::Status(code, _) => format!("{} svarede {code}", host(&task.url)),
+/// Forges server er tit nede. Alt andet end Forges egne filer ligger også på Maven Central.
+pub fn mirror(url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://maven.minecraftforge.net/")?;
+    (!path.starts_with("net/minecraftforge/") && !path.starts_with("de/oceanlabs/")).then(|| format!("https://repo1.maven.org/maven2/{path}"))
+}
+
+fn fetch(task: &Task, url: &str, tmp: &Path, cancel: &Cancel, on_bytes: &(dyn Fn(i64) + Sync), got: &mut u64) -> Res<()> {
+    let res = agent().get(url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("{} svarede {code}", host(url)),
         ureq::Error::Transport(_) => "ingen forbindelse".to_string(),
     })?;
     let mut from = res.into_reader();
@@ -175,14 +181,19 @@ pub fn download(task: &Task, cancel: &Cancel, on_bytes: &(dyn Fn(i64) + Sync)) -
                 return fs::rename(&tmp, &task.dest).map_err(io);
             }
         }
+        let other = mirror(&task.url);
+        let mut first = None;
         for attempt in 1.. {
             let mut got = 0;
-            match fetch(task, &tmp, cancel, on_bytes, &mut got) {
+            // Hvert andet forsøg går til den anden server, hvis der er en.
+            let url = other.as_ref().filter(|_| attempt % 2 == 0).unwrap_or(&task.url);
+            match fetch(task, url, &tmp, cancel, on_bytes, &mut got) {
                 Ok(()) => return fs::rename(&tmp, &task.dest).map_err(io),
                 Err(e) => {
                     on_bytes(-(got as i64));
                     cancel.check()?;
-                    if attempt >= 4 { return Err(format!("Kunne ikke hente {}: {e}", task.dest.file_name().unwrap_or_default().to_string_lossy())); }
+                    if attempt >= 4 { return Err(format!("Kunne ikke hente {}: {e}", task.dest.file_name().unwrap_or_default().to_string_lossy(), e = first.unwrap_or(e))); }
+                    first.get_or_insert(e);
                     cancel.sleep(Duration::from_millis(400 << attempt))?;
                 }
             }
