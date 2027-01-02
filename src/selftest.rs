@@ -121,6 +121,7 @@ impl Script {
                 plan.changes.insert(0, c);
             } }), now()),
             ("3-founder", Some([1120.0, 900.0]), Box::new(|a| a.selftest_plan("founder")), Box::new(|a| matches!(a.planning, Planning::Ready { .. }))),
+            ("3-popup-photon", None, Box::new(|a| if let Planning::Ready { picked, .. } = &mut a.planning { picked.insert("photon-shader".into()); }), now()),
             ("3-popup-lille", Some([820.0, 560.0]), Box::new(|_| {}), Box::new(|a| matches!(a.dialog, Some(Dialog::Preset)))),
             ("3-founder-liste", Some([1120.0, 900.0]), Box::new(|a| a.dialog = None), now()),
             ("3-slaa-fra", None, Box::new(|a| { a.planning = Planning::None; a.dialog = Some(Dialog::Ask { what: Ask::PresetOff, check: false }); }), now()),

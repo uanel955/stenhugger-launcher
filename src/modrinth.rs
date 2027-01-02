@@ -16,6 +16,12 @@ pub fn best_version(project: &str, mc: &str, loader: &str) -> Res<Option<Value>>
     Ok(list.iter().find(|v| v["version_type"] == "release").or(list.first()).cloned())
 }
 
+/// Nyeste færdige udgivelse, uanset hvilken Minecraft den er skrevet til.
+pub fn newest(project: &str, loader: &str) -> Res<Option<Value>> {
+    let list = get(&format!("/project/{}/version?loaders={}&include_changelog=false", enc(project), enc(&json!([loader]).to_string())))?.unwrap_or_default();
+    Ok(list.as_array().into_iter().flatten().find(|v| v["version_type"] == "release").cloned())
+}
+
 pub fn version(id: &str) -> Res<Value> { get(&format!("/version/{}", enc(id)))?.ok_or("En påkrævet mod-version findes ikke længere".into()) }
 
 pub fn title(id: &str) -> Res<String> { Ok(get(&format!("/project/{}", enc(id)))?.and_then(|p| p["title"].as_str().map(String::from)).unwrap_or("en anden mod".into())) }

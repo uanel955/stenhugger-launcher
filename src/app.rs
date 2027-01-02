@@ -1188,11 +1188,14 @@ impl App {
                         });
                     }
                     Dialog::Preset => {
-                        let Planning::Ready { plan, basis, picked } = &self.planning else { close = true; return };
+                        let idle = inst.as_ref().is_some_and(|i| self.status(&i.id).phase == Phase::Idle);
+                        let Planning::Ready { plan, basis, picked } = &mut self.planning else { close = true; return };
                         let fetches = plan.fetches(|id| picked.contains(id));
                         let total: u64 = fetches.iter().filter_map(|f| f.size).sum();
                         ui.add(Label::new(RichText::new(format!("Du downloader {}, {} i alt:", amount(&fetches), crate::theme::size(total))).color(INK)).wrap());
-                        ScrollArea::vertical().max_height((ctx.screen_rect().height() - 300.0).clamp(160.0, 420.0)).show(ui, |ui| {
+                        let more: Vec<&Change> = plan.changes.iter().filter(|c| c.optional && !c.experimental && c.kind == Kind::Mod).collect();
+                        let room = if more.is_empty() { 300.0 } else { 340.0 + 28.0 * more.len() as f32 };
+                        ScrollArea::vertical().max_height((ctx.screen_rect().height() - room).clamp(120.0, 420.0)).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.set_width(430.0);
                             let list = |ui: &mut Ui, title: &str, part: Vec<&Fetch>| {
@@ -1218,9 +1221,21 @@ impl App {
                                 }
                             }
                         });
+                        // Uden for listen, så man ser dem uden at rulle. De er ikke valgt fra start.
+                        if !more.is_empty() { heading(ui, "Vil du have mere med?", INK); }
+                        for c in more {
+                            ui.horizontal(|ui| {
+                                let mut on = picked.contains(&c.id);
+                                let mut hit = check(ui, &mut on, &c.title, true);
+                                let about = format!("{}{}", if c.shader() { "shader, " } else { "" }, c.size().map_or(String::new(), crate::theme::size));
+                                for (text, color) in [(bold(c.title.as_str()), INK), (RichText::new(about).size(13.0), DIM)] {
+                                    if ui.add(Label::new(text.color(color)).selectable(false).sense(Sense::click())).on_hover_text(&c.why).clicked() { on = !on; hit = true; }
+                                }
+                                if hit { if on { picked.insert(c.id.clone()); } else { picked.remove(&c.id); } }
+                            });
+                        }
                         hint(ui, "Launcheren tager en kopi først, så du kan fortryde. Verdener røres ikke.");
                         ui.horizontal(|ui| {
-                            let idle = inst.as_ref().is_some_and(|i| self.status(&i.id).phase == Phase::Idle);
                             if button(ui, "Download", Look::Primary, idle).clicked() {
                                 let (plan, basis, ids) = (plan.clone(), basis.clone(), picked.iter().cloned().collect());
                                 close = true;

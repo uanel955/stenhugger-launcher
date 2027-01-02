@@ -20,7 +20,7 @@ fn counter(mc: &str) -> Option<&'static [u8]> {
     else if mc == "1.21" || mc.starts_with("1.21.") { Some(include_bytes!("../assets/stenhugger-fps-cps-1.21.jar")) } else { None }
 }
 
-static MODS: [ModInfo; 21] = [
+static MODS: [ModInfo; 22] = [
     m("sodium", "Sodium", "Tegner verdenen langt mere effektivt. Giver normalt den største forbedring."),
     m("lithium", "Lithium", "Gør spillets egen logik hurtigere uden at ændre, hvordan det opfører sig."),
     m("ferrite-core", "FerriteCore", "Sænker hukommelsesforbruget."),
@@ -28,6 +28,7 @@ static MODS: [ModInfo; 21] = [
     m("immediatelyfast", "ImmediatelyFast", "Gør tekst, menuer og partikler hurtigere at tegne."),
     m("iris", "Iris", "Gør det muligt at bruge shaders sammen med Sodium."),
     ModInfo { shader: true, ..m("complementary-reimagined", "Complementary Reimagined", "En shaderpakke. Den lægges klar, og du slår den til i spillet under Videoindstillinger.") },
+    ModInfo { shader: true, ..m("photon-shader", "Photon", "En flot shaderpakke. Den lægges klar, og du slår den til i spillet under Videoindstillinger.") },
     m("distanthorizons", "Distant Horizons", "Viser forenklet landskab langt væk. Bruger mere diskplads og VRAM."),
     ModInfo { excludes: Some("distanthorizons"), ..m("voxy", "Voxy", "Et alternativ til Distant Horizons, stadig under udvikling. Vælg kun én af dem.") },
     m("ok-zoomer", "Zoom", "Hold C nede for at zoome."),
@@ -53,7 +54,7 @@ pub const MEASURED: [(&str, u32); 2] = [("Ren Minecraft", 410), ("Founder's choi
 pub struct Profile { pub id: &'static str, pub name: &'static str, pub about: &'static str, extra: &'static [&'static str], experimental: &'static [&'static str], /** Vises i presettet, men er ikke valgt fra start. */ optional: &'static [&'static str] }
 
 pub static PROFILES: [Profile; 4] = [
-    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright, freecam og shaders.", extra: &["badoptimizations", "modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris", "freecam", "litematica"], experimental: &[], optional: &["wwaypoints"] },
+    Profile { id: "founder", name: "Founder's choice", about: "Zoom, FPS, CPS, fullbright, freecam og shaders.", extra: &["badoptimizations", "modmenu", COUNTER, "ok-zoomer", "gamma-utils", "iris", "freecam", "litematica"], experimental: &[], optional: &["photon-shader", "wwaypoints"] },
     Profile { id: "lunar", name: "Lunar-stil", about: "FPS, CPS, zoom og en stor menu på højre Shift.", extra: &["badoptimizations", "evergreenhud", "ok-zoomer", "gamma-utils", "iris"], experimental: &[], optional: &[] },
     Profile { id: "fps", name: "Maksimal FPS", about: "Flest billeder i sekundet og lavest forsinkelse.", extra: &["better-block-entities"], experimental: &["c2me-fabric"], optional: &[] },
     Profile { id: "quality", name: "Flot grafik", about: "Shaders og højere visuelle indstillinger.", extra: &["badoptimizations", "iris", "complementary-reimagined"], experimental: &["distanthorizons"], optional: &[] },
@@ -131,6 +132,9 @@ pub struct Change {
 impl Change {
     /// Om modden kan være forbudt på en server.
     pub fn warn(&self) -> bool { self.kind == Kind::Mod && info(&self.id).is_some_and(|m| m.warn) }
+    /// Hvor meget den fylder at hente.
+    pub fn size(&self) -> Option<u64> { modrinth::size(&self.version) }
+    pub fn shader(&self) -> bool { info(&self.id).is_some_and(|m| m.shader) }
     /// Om ændringen er valgt, når presettet åbnes.
     pub fn chosen(&self) -> bool { !self.experimental && !self.optional }
     fn new(id: &str, kind: Kind, title: &str, from: &str, to: &str, why: &str) -> Self {
@@ -150,7 +154,7 @@ impl Plan {
         let on: Vec<&Change> = self.changes.iter().filter(|c| c.kind == Kind::Mod && picked(&c.id)).collect();
         let mut seen: HashSet<&str> = on.iter().filter_map(|c| c.version["project_id"].as_str()).collect();
         let size = |c: &Change| modrinth::size(&c.version).filter(|_| c.from != "Slået fra");
-        let mut out: Vec<Fetch> = on.iter().map(|c| Fetch { title: &c.title, size: size(c), helper: false, shader: info(&c.id).is_some_and(|m| m.shader), warn: c.warn() }).collect();
+        let mut out: Vec<Fetch> = on.iter().map(|c| Fetch { title: &c.title, size: size(c), helper: false, shader: c.shader(), warn: c.warn() }).collect();
         let mut helpers: Vec<Fetch> = on.iter().flat_map(|c| &c.helpers).filter(|h| seen.insert(&h.project)).map(|h| Fetch { title: &h.title, size: h.size, helper: true, shader: false, warn: false }).collect();
         helpers.sort_by_key(|h| h.title.to_lowercase());
         out.extend(helpers);
@@ -175,6 +179,13 @@ fn dependency_note(v: &Value) -> Res<String> {
         });
     }
     Ok(notes.join(" "))
+}
+
+/// Den udgave, et preset bruger. Shaders virker som regel også i en nyere Minecraft, end skaberen har nået at skrive på,
+/// så dem, man selv vælger til, kan hentes alligevel. `true` betyder, at det er sådan en.
+fn version_for(m: &ModInfo, mc: &str, optional: bool) -> Res<Option<(Value, bool)>> {
+    if let Some(v) = modrinth::best_version(m.slug, mc, if m.shader { "iris" } else { "fabric" })? { return Ok(Some((v, false))); }
+    Ok(if m.shader && optional { modrinth::newest(m.slug, "iris")?.map(|v| (v, true)) } else { None })
 }
 
 /// De hjælpemods, der følger med, og som ikke allerede er klar i instansen.
@@ -208,7 +219,7 @@ fn tidy(t: &Target, old: &Profile, new: &Profile, game_dir: &Path, installed: &H
     let projects: Mutex<HashMap<&str, String>> = Mutex::default();
     let online: Vec<_> = only.iter().filter(|m| m.slug != COUNTER).collect();
     pool(&online, 8, &|| {}, |m| {
-        if let Some(p) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })?.and_then(|v| v["project_id"].as_str().map(String::from)) { projects.lock().unwrap().insert(m.slug, p); }
+        if let Some(p) = version_for(m, t.mc, old.optional.contains(&m.slug))?.and_then(|(v, _)| v["project_id"].as_str().map(String::from)) { projects.lock().unwrap().insert(m.slug, p); }
         Ok(())
     })?;
     let projects = projects.into_inner().unwrap();
@@ -241,8 +252,9 @@ pub fn plan(t: &Target, game_dir: &Path, profile_id: &str, hw: &Hardware, requir
     let mods = list_mods(game_dir);
     let online: Vec<_> = wanted.iter().filter(|(m, _)| m.slug != COUNTER).collect();
     pool(&online, 8, &|| {}, |(m, _)| {
-        if let Some(v) = modrinth::best_version(m.slug, t.mc, if m.shader { "iris" } else { "fabric" })? {
-            let note = dependency_note(&v)?;
+        if let Some((v, guess)) = version_for(m, t.mc, p.optional.contains(&m.slug))? {
+            let mut note = dependency_note(&v)?;
+            if guess { note = format!("Skaberen har ikke skrevet Minecraft {} på endnu, så den er ikke sikker. {note}", t.mc).trim().into(); }
             let more = helpers(&v, m.name, t.mc, &installed)?;
             found.lock().unwrap().insert(m.slug, (v, note, more));
         }
